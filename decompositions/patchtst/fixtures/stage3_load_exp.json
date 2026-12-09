@@ -1,0 +1,37 @@
+{
+  "instance_norm": {
+    "aligned": true,
+    "missing": [],
+    "unexpected": [],
+    "loaded": true,
+    "error": ""
+  },
+  "patch_embedding": {
+    "aligned": true,
+    "missing": [],
+    "unexpected": [],
+    "loaded": true,
+    "error": ""
+  },
+  "transformer_encoder": {
+    "aligned": true,
+    "missing": [],
+    "unexpected": [],
+    "loaded": true,
+    "error": ""
+  },
+  "flatten_head": {
+    "aligned": true,
+    "missing": [],
+    "unexpected": [],
+    "loaded": true,
+    "error": ""
+  },
+  "instance_denorm": {
+    "aligned": true,
+    "missing": [],
+    "unexpected": [],
+    "loaded": true,
+    "error": ""
+  }
+}

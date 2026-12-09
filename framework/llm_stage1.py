@@ -1,0 +1,192 @@
+"""用 LLM 真正驱动阶段一（Decomposition Proposal，Eq. 3）。
+
+- explore() : 把源码喂给 LLM，让它识别机制，产出 Evidence JSON
+- propose() : 把 Evidence + 槽位 schema + 粒度规则喂给 LLM，产出 Proposal JSON
+- refine()  : 把评审问题喂回 LLM 重新规划（真正闭环，替换之前的占位）
+
+LLM 只负责「智能决策」，解析/校验用确定性的 extract_json + 框架 review() 校验；
+解析失败自动重试，评审不通过由 run() 走 refine() 迭代。
+"""
+
+from __future__ import annotations
+
+from .artifacts import Evidence, Proposal, ProposedComponent
+from .llm import LLMClient, extract_json
+from .pipeline import DecompositionProposal
+from .slots import SLOTS, GRANULARITY_RULES
+
+# _parse_evidence = LLM 的"脏输出"和框架"干净类型"之间的适配器：容错地读取每个字段、填默认值、包成 Evidence 对象，让后续代码不用再担心 LLM 少给了什么。
+def _parse_evidence(obj: dict) -> Evidence:
+    return Evidence(
+        model=obj.get("model", ""),
+        source_files=list(obj.get("source_files", [])),
+        mechanisms=list(obj.get("mechanisms", [])),
+        notes=obj.get("notes", ""),
+    )
+
+
+def _parse_proposal(obj: dict) -> Proposal:
+    # LLM 的 JSON dict → Proposal 对象（每个组件 dict → ProposedComponent 声明）
+
+    comps = []
+    for c in obj.get("components", []):
+        if not isinstance(c, dict):
+            raise ValueError(f"component 必须是对象: {c}")
+        role = c.get("role", "")
+        comps.append(ProposedComponent(
+            name=c.get("name", ""),
+            slot=c.get("slot", ""),
+            role=role,
+            source=c.get("source", ""),
+            contract=c.get("contract", ""),
+            mechanism=c.get("mechanism", ""),
+            implement_new=(role == "implement-new"),
+            weight_keys=list(c.get("weight_keys", [])),
+            source_module=c.get("source_module"),
+        ))
+    if not comps:
+        raise ValueError("proposal.components 为空")
+    return Proposal(
+        model=obj.get("model", ""),
+        components=comps,
+        glue=list(obj.get("glue", [])),
+    )
+
+
+def _slot_schema_text() -> str:
+    lines = [f"- {s.name}: {s.contract}  ({s.description})" for s in SLOTS]
+    return "\n".join(lines)
+
+
+class LLMDecompositionProposal(DecompositionProposal):
+    """LLM 驱动的阶段一。子类只需提供 source_files（模型源码）与可选的 prompt 微调。"""
+
+    def __init__(self, llm: LLMClient, source_files: dict[str, str],
+                 model_name: str = "PatchTST", rp: int = 3, parse_retries: int = 2,
+                 use_weight_structure: bool = False, state_dict_shapes: dict = None):
+        super().__init__(rp=rp)
+        self.llm = llm
+        self.source_files = source_files
+        self.model_name = model_name
+        self.parse_retries = parse_retries
+        self.use_weight_structure = use_weight_structure
+        self.state_dict_shapes = state_dict_shapes or {}   # {key: shape}
+
+    # ---------------------------------------------------------------- prompts
+    def _explore_system(self) -> str:
+        return (
+            "你是时间序列预测模型拆解 Agent 的「探索者」(Agentexp)。"
+            "阅读给定源码，识别该模型由哪些独立机制组成。"
+            "只输出一个 JSON 对象，不要任何解释或 markdown。"
+        )
+
+    def _explore_user(self) -> str:
+        src = "\n\n".join(f"===== {path} =====\n{content}" for path, content in self.source_files.items())
+        return (
+            f"模型名：{self.model_name}\n\n源码如下：\n\n{src}\n\n"
+            "请输出 JSON，格式：\n"
+            '{"model": "<模型名>", "source_files": ["<你依据的文件>"], '
+            '"mechanisms": ["<机制1 一句话，含关键算子/结构>", ...], '
+            '"notes": "<额外观察，如某机制是否由结构而非模块实现>"}'
+        )
+    # 提供提示词，指定角色
+    def _propose_system(self) -> str:
+        return (
+            "你是时间序列预测模型拆解 Agent 的「规划者」(Agentplan)。"
+            "根据探索证据，把模型 forward 拆成「机制组件」，每个组件映射到一个功能槽位。"
+            "只输出一个 JSON 对象，不要任何解释或 markdown。"
+        )
+    # 拼接提示词，给LLM提供具体任务和数据
+    def _propose_user(self, evidence: Evidence, pool: dict) -> str:
+        slot_text = _slot_schema_text()
+        rules = "\n".join(f"- {r}" for r in GRANULARITY_RULES)
+        # 实验组：附上原模型完整 state_dict key 清单，要求 LLM 划分权重归属
+        weight_part = ""
+        weight_schema = ""
+        if self.use_weight_structure:
+            key_lines = "\n".join(f"- {k}  {tuple(s)}" for k, s in self.state_dict_shapes.items())
+            weight_part = (
+                f"\n\n原模型的完整 state_dict key（含参数与 buffer，共 {len(self.state_dict_shapes)} 个）：\n"
+                f"{key_lines}\n"
+                "要求：为每个组件输出 weight_keys 字段，列出该组件拥有的 state_dict key。"
+                "所有 key 必须恰好分给一个组件（无遗漏、无重复）；glue（reshape/permute）不拥有任何 key。"
+            )
+            weight_schema = ', "weight_keys": ["<该组件拥有的 key>"]'
+        return (
+            f"模型：{self.model_name}\n"
+            f"现有组件池（可复用/参考）：{list(pool.keys()) or '（空）'}\n\n"
+            f"探索证据：\n{evidence}\n\n"
+            f"可用的功能槽位（slot 必须从下面选）：\n{slot_text}\n\n"
+            f"粒度规则：\n{rules}"
+            f"{weight_part}\n\n"
+            "请输出 JSON，格式：\n"
+            '{"model": "<模型名>", "components": ['
+            '{"name": "<组件名>", "slot": "<槽位名>", "role": "implement-new 或 reuse", '
+            '"source": "<原模型源码位置，如 文件:类/函数 及行号>", '
+            '"contract": "<张量契约，如 (B,L,C)->(B,L,C)>", "mechanism": "<机制一句话>", '
+            '"source_module": "<该组件对应原模型实例的哪个子模块属性名，如 encoder/patch_embedding/head；'
+            '若对应的是内联代码(无独立子模块，如 norm/denorm)则为 null>"'
+            f'{weight_schema}' + '}], '
+            '"glue": ["<不拆成组件的胶水段，如 permute/reshape 说明>"]}'
+        )
+
+    def _refine_user(self, proposal: Proposal, evidence: Evidence, concerns: list[str]) -> str:
+        return (
+            self._propose_user(evidence, {}) +
+            f"\n\n你上一次的 Proposal 是：\n{proposal}\n"
+            f"评审问题（请修正后重新输出完整 JSON）：\n" +
+            "\n".join(f"- {c}" for c in concerns)
+        )
+
+    # ---------------------------------------------------------------- 评审
+    def review(self, proposal: Proposal) -> list[str]:
+        """框架确定性评审 +（实验组）权重覆盖检查：每个 key 恰好分给一个组件。"""
+        concerns = super().review(proposal)
+        if self.use_weight_structure and self.state_dict_shapes:
+            from collections import Counter
+            assigned = [k for c in proposal.components for k in c.weight_keys]
+            cnt = Counter(assigned)
+            dup = sorted(k for k, n in cnt.items() if n > 1)
+            assigned_set = set(assigned)
+            missing = sorted(k for k in self.state_dict_shapes if k not in assigned_set)
+            extra = sorted(k for k in assigned_set if k not in self.state_dict_shapes)
+            if dup:
+                concerns.append(f"权重 key 重复分配: {dup}")
+            if missing:
+                concerns.append(f"权重 key 未覆盖: {missing}")
+            if extra:
+                concerns.append(f"权重 key 非法(不在模型中): {extra}")
+        return concerns
+
+    # ---------------------------------------------------------------- agent 决策
+    def explore(self, model) -> Evidence:
+        """Agentexp：读源码 → 产出 Evidence（阶段一输入证据，propose 消费它）。"""
+        last = None
+        for _ in range(self.parse_retries + 1):
+            try:
+                text = self.llm.complete(self._explore_system(), self._explore_user())
+                return _parse_evidence(extract_json(text))
+            except Exception as e:  # noqa: BLE001
+                last = e
+        raise RuntimeError(f"explore 多次解析失败: {last}")
+
+    def propose(self, evidence: Evidence, pool: dict) -> Proposal:
+        """Agentplan：Evidence → 产出 Proposal（组合 N 个 ProposedComponent 组件声明）。
+
+        实验组下每个 ProposedComponent 带 weight_keys（划分的权重归属）。
+        """
+        last = None
+        for _ in range(self.parse_retries + 1):
+            try:
+                text = self.llm.complete(self._propose_system(), self._propose_user(evidence, pool))
+                return _parse_proposal(extract_json(text))
+            except Exception as e:  # noqa: BLE001
+                last = e
+        raise RuntimeError(f"propose 多次解析失败: {last}")
+
+    def refine(self, proposal: Proposal, evidence: Evidence, concerns: list[str]) -> Proposal:
+        try:
+            text = self.llm.complete(self._propose_system(), self._refine_user(proposal, evidence, concerns))
+            return _parse_proposal(extract_json(text))
+        except Exception:  # noqa: BLE001
+            return proposal  # refine 失败则保持原样，交由 run() 上限截断

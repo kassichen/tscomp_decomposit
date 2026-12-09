@@ -1,0 +1,101 @@
+{
+  "model": "PatchTST",
+  "components": [
+    {
+      "name": "Normalization",
+      "slot": "normalization",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:Model.forecast L83-88 (norm) / L109-112 (denorm)",
+      "contract": "(B,L,C)->(B,L,C)  +  reverse (B,H,C)->(B,H,C)",
+      "mechanism": "RevIN 无 affine：减均值、除 sqrt(var+1e-5)",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": null
+    },
+    {
+      "name": "Tokenization",
+      "slot": "embedding",
+      "role": "implement-new",
+      "source": "layers/Embed.py:PatchEmbedding",
+      "contract": "(B,C,L)->(B*C,Np,d)",
+      "mechanism": "Series Patching + value/position embedding + dropout",
+      "implement_new": true,
+      "weight_keys": [
+        "patch_embedding.value_embedding.weight",
+        "patch_embedding.position_embedding.pe"
+      ],
+      "source_module": null
+    },
+    {
+      "name": "Backbone",
+      "slot": "backbone",
+      "role": "implement-new",
+      "source": "layers/Transformer_EncDec.py:Encoder + SelfAttention_Family.py",
+      "contract": "(B*C,Np,d)->(B*C,Np,d)",
+      "mechanism": "Channel-Independent Self-Attention Encoder",
+      "implement_new": true,
+      "weight_keys": [
+        "encoder.attn_layers.0.attention.query_projection.weight",
+        "encoder.attn_layers.0.attention.query_projection.bias",
+        "encoder.attn_layers.0.attention.key_projection.weight",
+        "encoder.attn_layers.0.attention.key_projection.bias",
+        "encoder.attn_layers.0.attention.value_projection.weight",
+        "encoder.attn_layers.0.attention.value_projection.bias",
+        "encoder.attn_layers.0.attention.out_projection.weight",
+        "encoder.attn_layers.0.attention.out_projection.bias",
+        "encoder.attn_layers.0.conv1.weight",
+        "encoder.attn_layers.0.conv1.bias",
+        "encoder.attn_layers.0.conv2.weight",
+        "encoder.attn_layers.0.conv2.bias",
+        "encoder.attn_layers.0.norm1.weight",
+        "encoder.attn_layers.0.norm1.bias",
+        "encoder.attn_layers.0.norm2.weight",
+        "encoder.attn_layers.0.norm2.bias",
+        "encoder.attn_layers.1.attention.query_projection.weight",
+        "encoder.attn_layers.1.attention.query_projection.bias",
+        "encoder.attn_layers.1.attention.key_projection.weight",
+        "encoder.attn_layers.1.attention.key_projection.bias",
+        "encoder.attn_layers.1.attention.value_projection.weight",
+        "encoder.attn_layers.1.attention.value_projection.bias",
+        "encoder.attn_layers.1.attention.out_projection.weight",
+        "encoder.attn_layers.1.attention.out_projection.bias",
+        "encoder.attn_layers.1.conv1.weight",
+        "encoder.attn_layers.1.conv1.bias",
+        "encoder.attn_layers.1.conv2.weight",
+        "encoder.attn_layers.1.conv2.bias",
+        "encoder.attn_layers.1.norm1.weight",
+        "encoder.attn_layers.1.norm1.bias",
+        "encoder.attn_layers.1.norm2.weight",
+        "encoder.attn_layers.1.norm2.bias",
+        "encoder.norm.1.weight",
+        "encoder.norm.1.bias",
+        "encoder.norm.1.running_mean",
+        "encoder.norm.1.running_var",
+        "encoder.norm.1.num_batches_tracked"
+      ],
+      "source_module": null
+    },
+    {
+      "name": "OutputHead",
+      "slot": "output_head",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:FlattenHead",
+      "contract": "(B,C,d,Np)->(B,C,H)",
+      "mechanism": "Flatten + Linear -> target_window",
+      "implement_new": true,
+      "weight_keys": [
+        "head.linear.weight",
+        "head.linear.bias"
+      ],
+      "source_module": null
+    }
+  ],
+  "glue": [
+    "permute (B,L,C)->(B,C,L)",
+    "reshape (B*C,Np,d)->(B,C,Np,d) + permute ->(B,C,d,Np)  [channel-independent 重排]",
+    "permute (B,C,H)->(B,H,C)"
+  ],
+  "granularity_notes": [
+    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 胶水拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+  ]
+}

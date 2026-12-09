@@ -1,0 +1,10 @@
+{
+  "models": [
+    {
+      "model": "PatchTST",
+      "source_path": "models/PatchTST.py",
+      "task": "long_term_forecast",
+      "note": "TSCOMP 种子池版本官方 supervised 实现，ETTh1 配置（seq_len=96, enc_in=7, patch_len=16, stride=8）"
+    }
+  ]
+}

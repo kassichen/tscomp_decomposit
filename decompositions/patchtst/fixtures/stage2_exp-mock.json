@@ -1,0 +1,119 @@
+{
+  "weight_coverage": {
+    "assigned": 41,
+    "total": 41
+  },
+  "components": [
+    {
+      "name": "Normalization",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp-mock/Normalization.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "Normalization 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "Normalization 已注册"
+        }
+      ]
+    },
+    {
+      "name": "Tokenization",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp-mock/Tokenization.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "Tokenization 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "Tokenization 已注册"
+        }
+      ]
+    },
+    {
+      "name": "Backbone",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp-mock/Backbone.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "Backbone 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "Backbone 已注册"
+        }
+      ]
+    },
+    {
+      "name": "OutputHead",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp-mock/OutputHead.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "OutputHead 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "OutputHead 已注册"
+        }
+      ]
+    }
+  ],
+  "fwm_checks": [
+    {
+      "name": "fwm_slot",
+      "passed": true,
+      "detail": "全部槽位合法"
+    },
+    {
+      "name": "fwm_component",
+      "passed": true,
+      "detail": "组件引用全部在提案内"
+    },
+    {
+      "name": "fwm_glue",
+      "passed": true,
+      "detail": "glue 段无组件"
+    },
+    {
+      "name": "fwm_coverage",
+      "passed": true,
+      "detail": "全部组件已映射"
+    },
+    {
+      "name": "fwm_contract_chain",
+      "passed": true,
+      "detail": "契约全部衔接"
+    }
+  ]
+}

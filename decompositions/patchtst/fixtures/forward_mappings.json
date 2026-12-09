@@ -1,0 +1,69 @@
+{
+  "model": "PatchTST",
+  "mappings": [
+    {
+      "order": 0,
+      "segment": "norm",
+      "slot": "normalization",
+      "component": "Normalization",
+      "contract": "(B,L,C)->(B,L,C)",
+      "source": "models/PatchTST.py:forecast L83-88"
+    },
+    {
+      "order": 1,
+      "segment": "permute",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B,L,C)->(B,C,L)",
+      "source": "models/PatchTST.py:forecast L91"
+    },
+    {
+      "order": 2,
+      "segment": "patching + input encoding",
+      "slot": "embedding",
+      "component": "Tokenization",
+      "contract": "(B,C,L)->(B*C,Np,d)",
+      "source": "models/PatchTST.py:forecast L93 + layers/Embed.py:PatchEmbedding"
+    },
+    {
+      "order": 3,
+      "segment": "encoder",
+      "slot": "backbone",
+      "component": "Backbone",
+      "contract": "(B*C,Np,d)->(B*C,Np,d)",
+      "source": "models/PatchTST.py:forecast L97 + layers/Transformer_EncDec.py:Encoder"
+    },
+    {
+      "order": 4,
+      "segment": "reshape + permute",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B*C,Np,d)->(B,C,d,Np)",
+      "source": "models/PatchTST.py:forecast L99-102 (channel-independent 重排)"
+    },
+    {
+      "order": 5,
+      "segment": "flatten head",
+      "slot": "output_head",
+      "component": "OutputHead",
+      "contract": "(B,C,d,Np)->(B,C,H)",
+      "source": "models/PatchTST.py:forecast L105 + FlattenHead"
+    },
+    {
+      "order": 6,
+      "segment": "permute",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B,C,H)->(B,H,C)",
+      "source": "models/PatchTST.py:forecast L106"
+    },
+    {
+      "order": 7,
+      "segment": "denorm",
+      "slot": "reverse_norm",
+      "component": "Normalization",
+      "contract": "(B,H,C)->(B,H,C)",
+      "source": "models/PatchTST.py:forecast L109-112"
+    }
+  ]
+}

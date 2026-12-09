@@ -1,0 +1,104 @@
+{
+  "mappings": [
+    {
+      "segment": "instance_norm",
+      "slot": "normalization",
+      "component": "instance_norm",
+      "contract": "(B,L,C)->(B,L,C)",
+      "op": null
+    },
+    {
+      "segment": "input_channel_permute",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B,L,C)->(B,C,L)",
+      "op": [
+        {
+          "op": "permute",
+          "dims": [
+            0,
+            2,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "segment": "patch_embedding",
+      "slot": "embedding",
+      "component": "patch_embedding",
+      "contract": "(B,C,L)->(B,C,N,d)",
+      "op": null
+    },
+    {
+      "segment": "channel_independent_flatten",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B,C,N,d)->(B*C,N,d)",
+      "op": [
+        {
+          "op": "reshape",
+          "shape": [
+            "-1",
+            "Np",
+            "d"
+          ]
+        }
+      ]
+    },
+    {
+      "segment": "transformer_encoder",
+      "slot": "backbone",
+      "component": "transformer_encoder",
+      "contract": "(B*C,N,d)->(B*C,N,d)",
+      "op": null
+    },
+    {
+      "segment": "channel_independent_unflatten",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B*C,N,d)->(B,C,N,d)",
+      "op": [
+        {
+          "op": "reshape",
+          "shape": [
+            "B",
+            "C",
+            "Np",
+            "d"
+          ]
+        }
+      ]
+    },
+    {
+      "segment": "flatten_head",
+      "slot": "output_head",
+      "component": "flatten_head",
+      "contract": "(B,C,N,d)->(B,C,H)",
+      "op": null
+    },
+    {
+      "segment": "output_head_permute",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B,C,H)->(B,H,C)",
+      "op": [
+        {
+          "op": "permute",
+          "dims": [
+            0,
+            2,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "segment": "instance_denorm",
+      "slot": "reverse_norm",
+      "component": "instance_denorm",
+      "contract": "(B,H,C)->(B,H,C)",
+      "op": null
+    }
+  ]
+}

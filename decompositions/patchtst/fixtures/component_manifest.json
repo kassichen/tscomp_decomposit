@@ -1,0 +1,191 @@
+{
+  "model": "PatchTST",
+  "components": [
+    {
+      "name": "Normalization",
+      "slot": "normalization",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:Model.forecast L83-88 (norm) / L109-112 (denorm)",
+      "impl_path": "patchtst/components/normalization.py",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/components/normalization.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "Normalization 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "Normalization 已注册"
+        },
+        {
+          "name": "smoke",
+          "passed": true,
+          "detail": "forward 可执行"
+        },
+        {
+          "name": "shape",
+          "passed": true,
+          "detail": "期望 (2, 96, 7) 实际 (2, 96, 7)"
+        },
+        {
+          "name": "finite",
+          "passed": true,
+          "detail": "输出有限: True"
+        }
+      ],
+      "weight_map": "无（无参数）"
+    },
+    {
+      "name": "Tokenization",
+      "slot": "embedding",
+      "role": "implement-new",
+      "source": "layers/Embed.py:PatchEmbedding",
+      "impl_path": "patchtst/components/tokenization.py",
+      "params": 2048,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/components/tokenization.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "Tokenization 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "Tokenization 已注册"
+        },
+        {
+          "name": "smoke",
+          "passed": true,
+          "detail": "forward 可执行"
+        },
+        {
+          "name": "shape",
+          "passed": true,
+          "detail": "期望 (14, 12, 128) 实际 (14, 12, 128)"
+        },
+        {
+          "name": "finite",
+          "passed": true,
+          "detail": "输出有限: True"
+        }
+      ],
+      "weight_map": "patch_embedding.->tokenization."
+    },
+    {
+      "name": "Backbone",
+      "slot": "backbone",
+      "role": "implement-new",
+      "source": "layers/Transformer_EncDec.py:Encoder + SelfAttention_Family.py",
+      "impl_path": "patchtst/components/backbone.py",
+      "params": 265216,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/components/backbone.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "Backbone 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "Backbone 已注册"
+        },
+        {
+          "name": "smoke",
+          "passed": true,
+          "detail": "forward 可执行"
+        },
+        {
+          "name": "shape",
+          "passed": true,
+          "detail": "期望 (14, 12, 128) 实际 (14, 12, 128)"
+        },
+        {
+          "name": "finite",
+          "passed": true,
+          "detail": "输出有限: True"
+        }
+      ],
+      "weight_map": "encoder.->backbone.encoder."
+    },
+    {
+      "name": "OutputHead",
+      "slot": "output_head",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:FlattenHead",
+      "impl_path": "patchtst/components/output_head.py",
+      "params": 147552,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/components/output_head.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "OutputHead 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "OutputHead 已注册"
+        },
+        {
+          "name": "smoke",
+          "passed": true,
+          "detail": "forward 可执行"
+        },
+        {
+          "name": "shape",
+          "passed": true,
+          "detail": "期望 (2, 7, 96) 实际 (2, 7, 96)"
+        },
+        {
+          "name": "finite",
+          "passed": true,
+          "detail": "输出有限: True"
+        }
+      ],
+      "weight_map": "head.->output_head."
+    }
+  ],
+  "weight_map": [
+    {
+      "src_prefix": "patch_embedding.",
+      "dst_prefix": "tokenization.",
+      "note": "Tokenization 组件"
+    },
+    {
+      "src_prefix": "encoder.",
+      "dst_prefix": "backbone.encoder.",
+      "note": "Backbone 组件"
+    },
+    {
+      "src_prefix": "head.",
+      "dst_prefix": "output_head.",
+      "note": "OutputHead 组件"
+    },
+    {
+      "src_prefix": null,
+      "dst_prefix": null,
+      "note": "Normalization 无学习参数，无需映射"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "flatten_head": {
+    "params": 147552,
+    "ok": true,
+    "error": ""
+  },
+  "instance_denorm": {
+    "params": 0,
+    "ok": true,
+    "error": ""
+  },
+  "instance_norm": {
+    "params": 0,
+    "ok": true,
+    "error": ""
+  },
+  "patch_embedding": {
+    "params": 2048,
+    "ok": true,
+    "error": ""
+  },
+  "transformer_encoder": {
+    "params": 265216,
+    "ok": true,
+    "error": ""
+  }
+}

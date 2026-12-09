@@ -1,0 +1,140 @@
+{
+  "weight_coverage": {
+    "assigned": 41,
+    "total": 41
+  },
+  "components": [
+    {
+      "name": "instance_norm",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/instance_norm.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "instance_norm 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "instance_norm 已注册"
+        }
+      ]
+    },
+    {
+      "name": "patch_embedding",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/patch_embedding.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "patch_embedding 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "patch_embedding 已注册"
+        }
+      ]
+    },
+    {
+      "name": "transformer_encoder",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/transformer_encoder.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "transformer_encoder 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "transformer_encoder 已注册"
+        }
+      ]
+    },
+    {
+      "name": "flatten_head",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/flatten_head.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "flatten_head 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "flatten_head 已注册"
+        }
+      ]
+    },
+    {
+      "name": "instance_denorm",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/instance_denorm.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "instance_denorm 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "instance_denorm 已注册"
+        }
+      ]
+    }
+  ],
+  "fwm_checks": [
+    {
+      "name": "fwm_slot",
+      "passed": true,
+      "detail": "全部槽位合法"
+    },
+    {
+      "name": "fwm_component",
+      "passed": true,
+      "detail": "组件引用全部在提案内"
+    },
+    {
+      "name": "fwm_glue",
+      "passed": true,
+      "detail": "glue 段无组件"
+    },
+    {
+      "name": "fwm_coverage",
+      "passed": true,
+      "detail": "全部组件已映射"
+    },
+    {
+      "name": "fwm_contract_chain",
+      "passed": true,
+      "detail": "契约全部衔接"
+    }
+  ]
+}
