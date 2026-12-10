@@ -1,0 +1,1 @@
+{"model": "LINEAR", "source_files": ["zoo/models/linear.py"], "mechanisms": ["通道独立线性映射：nn.Linear(seq_len, pred_len) 对每个通道共享权重，将 L 维历史映射为 H 维预测", "维度置换：forward 中用 permute 将 (B,L,C) 转为 (B,C,L) 以适配线性层，输出再 permute 回 (B,H,C)"], "notes": "通道独立性由 permute + 共享 nn.Linear 的结构实现，而非独立模块；无归一化、无分解、无注意力等额外机制，是最简基线。"}

@@ -1,0 +1,65 @@
+{
+  "attempt": 2,
+  "temperature": 0.3,
+  "fed_back": [
+    "形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"input_permute(('B', 'C', 'L')) -> linear_forecast_head(('B*C', 'L'))\"]"
+  ],
+  "response": {
+    "mappings": [
+      {
+        "segment": "input_permute",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B,L,C)->(B*C,L)",
+        "op": [
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          },
+          {
+            "op": "reshape",
+            "shape": [
+              "B*C",
+              "L"
+            ]
+          }
+        ]
+      },
+      {
+        "segment": "linear_forecast_head",
+        "slot": "output_head",
+        "component": "linear_forecast_head",
+        "contract": "(B*C,L)->(B*C,H)",
+        "op": null
+      },
+      {
+        "segment": "output_reshape",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B*C,H)->(B,H,C)",
+        "op": [
+          {
+            "op": "reshape",
+            "shape": [
+              "B",
+              "C",
+              "H"
+            ]
+          },
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

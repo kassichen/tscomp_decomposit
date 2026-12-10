@@ -1,0 +1,566 @@
+{
+  "model": "PatchTST",
+  "key": "patchtst",
+  "stage": "verify",
+  "error": "ValueError: reverse_norm: self.stdev is None; the normalization stage must assign it before calling forward.",
+  "proposal": {
+    "components": [
+      {
+        "name": "instance_norm",
+        "slot": "normalization",
+        "role": "implement-new",
+        "contract": "(B,L,C)->(B,L,C)",
+        "mechanism": "对每个样本按通道减均值除标准差做实例归一化（RevIN 风格）",
+        "weight_keys": [],
+        "source_module": null
+      },
+      {
+        "name": "channel_independence",
+        "slot": "channel_adaptation",
+        "role": "implement-new",
+        "contract": "(B,L,C)->(B*C,L)",
+        "mechanism": "将通道维折进 batch，各变量共享权重独立处理",
+        "weight_keys": [],
+        "source_module": null
+      },
+      {
+        "name": "patch_embedding",
+        "slot": "embedding",
+        "role": "implement-new",
+        "contract": "(B*C,L)->(B*C,Np,d)",
+        "mechanism": "ReplicationPad1d 尾部填充后 unfold 切 patch，线性投影到 d_model 并加正弦位置编码与 dropout",
+        "weight_keys": [
+          "patch_embedding.value_embedding.weight",
+          "patch_embedding.position_embedding.pe"
+        ],
+        "source_module": "patch_embedding"
+      },
+      {
+        "name": "transformer_encoder",
+        "slot": "backbone",
+        "role": "implement-new",
+        "contract": "(B*C,Np,d)->(B*C,Np,d)",
+        "mechanism": "多层 EncoderLayer：多头 FullAttention + 残差 LayerNorm + 两层 1x1 Conv 前馈 + 残差 LayerNorm，末尾 BatchNorm1d 归一化",
+        "weight_keys": [
+          "encoder.attn_layers.0.attention.query_projection.weight",
+          "encoder.attn_layers.0.attention.query_projection.bias",
+          "encoder.attn_layers.0.attention.key_projection.weight",
+          "encoder.attn_layers.0.attention.key_projection.bias",
+          "encoder.attn_layers.0.attention.value_projection.weight",
+          "encoder.attn_layers.0.attention.value_projection.bias",
+          "encoder.attn_layers.0.attention.out_projection.weight",
+          "encoder.attn_layers.0.attention.out_projection.bias",
+          "encoder.attn_layers.0.conv1.weight",
+          "encoder.attn_layers.0.conv1.bias",
+          "encoder.attn_layers.0.conv2.weight",
+          "encoder.attn_layers.0.conv2.bias",
+          "encoder.attn_layers.0.norm1.weight",
+          "encoder.attn_layers.0.norm1.bias",
+          "encoder.attn_layers.0.norm2.weight",
+          "encoder.attn_layers.0.norm2.bias",
+          "encoder.norm.1.weight",
+          "encoder.norm.1.bias",
+          "encoder.norm.1.running_mean",
+          "encoder.norm.1.running_var",
+          "encoder.norm.1.num_batches_tracked"
+        ],
+        "source_module": "encoder"
+      },
+      {
+        "name": "flatten_head",
+        "slot": "output_head",
+        "role": "implement-new",
+        "contract": "(B*C,Np,d)->(B*C,H)",
+        "mechanism": "将 [d_model, patch_num] 展平后经 Linear 映射到 pred_len/seq_len 并 dropout",
+        "weight_keys": [
+          "head.linear.weight",
+          "head.linear.bias"
+        ],
+        "source_module": "head"
+      },
+      {
+        "name": "reverse_channel",
+        "slot": "reverse_adaptation",
+        "role": "implement-new",
+        "contract": "(B*C,H)->(B,H,C)",
+        "mechanism": "把折进 batch 的通道维展开回通道依赖布局",
+        "weight_keys": [],
+        "source_module": null
+      },
+      {
+        "name": "reverse_norm",
+        "slot": "reverse_norm",
+        "role": "implement-new",
+        "contract": "(B,H,C)->(B,H,C)",
+        "mechanism": "用输入窗口的 means/stdev 反归一化还原量纲",
+        "weight_keys": [],
+        "source_module": null
+      }
+    ],
+    "glue": [
+      "输入 permute 为 [bs, nvars, seq_len] 以进入通道独立",
+      "encoder 输出 Transpose+BatchNorm1d+Transpose 的通道维重排",
+      "预测头前将 [bs, nvars, d_model, patch_num] reshape 为 [bs*nvars, d_model*patch_num]",
+      "输出 reshape 回 [bs, nvars, pred_len] 并 permute 回 [bs, pred_len, nvars]"
+    ],
+    "notes": [
+      "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+    ],
+    "weight_coverage": 25,
+    "weight_total": 25
+  },
+  "components": [
+    {
+      "name": "instance_norm",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\instance_norm.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "instance_norm 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "instance_norm 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 0
+    },
+    {
+      "name": "channel_independence",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\channel_independence.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "channel_independence 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "channel_independence 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 96, 7) -> (28, 96) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 0
+    },
+    {
+      "name": "patch_embedding",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\patch_embedding.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "patch_embedding 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "patch_embedding 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 96) -> (28, 12, 32) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 2,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 2
+    },
+    {
+      "name": "transformer_encoder",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\transformer_encoder.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "transformer_encoder 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "transformer_encoder 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 12, 32) -> (28, 12, 32) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 21,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 21
+    },
+    {
+      "name": "flatten_head",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\flatten_head.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "flatten_head 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "flatten_head 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 12, 32) -> (28, 24) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 2,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 2
+    },
+    {
+      "name": "reverse_channel",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\reverse_channel.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "reverse_channel 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "reverse_channel 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 24) -> (4, 24, 7) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 0
+    },
+    {
+      "name": "reverse_norm",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\reverse_norm.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "reverse_norm 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "reverse_norm 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "跳过（需要外部状态）：forward 需要外部状态 ['means']（ValueError: reverse_norm: self.means is None; the normalization stage must assign it before calling forward.）；本门不判失败，交由分段表的 provides/consumes 与 fwm_state 检查",
+          "skipped": true
+        }
+      ],
+      "n_weight_map": 0,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 0
+    }
+  ],
+  "fwm": [
+    {
+      "segment": "instance_norm",
+      "slot": "normalization",
+      "component": "instance_norm",
+      "contract": "(B,L,C)->(B,L,C)",
+      "op": null,
+      "provides": [
+        "means"
+      ],
+      "consumes": []
+    },
+    {
+      "segment": "channel_independence",
+      "slot": "channel_adaptation",
+      "component": "channel_independence",
+      "contract": "(B,L,C)->(B*C,L)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "patch_embedding",
+      "slot": "embedding",
+      "component": "patch_embedding",
+      "contract": "(B*C,L)->(B*C,Np,d)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "transformer_encoder",
+      "slot": "backbone",
+      "component": "transformer_encoder",
+      "contract": "(B*C,Np,d)->(B*C,Np,d)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "encoder_channel_reorder",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B*C,Np,d)->(B*C,Np,d)",
+      "op": [
+        {
+          "op": "permute",
+          "dims": [
+            0,
+            2,
+            1
+          ]
+        },
+        {
+          "op": "permute",
+          "dims": [
+            0,
+            2,
+            1
+          ]
+        }
+      ],
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "flatten_head",
+      "slot": "output_head",
+      "component": "flatten_head",
+      "contract": "(B*C,Np,d)->(B*C,H)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "reverse_channel",
+      "slot": "reverse_adaptation",
+      "component": "reverse_channel",
+      "contract": "(B*C,H)->(B,H,C)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "reverse_norm",
+      "slot": "reverse_norm",
+      "component": "reverse_norm",
+      "contract": "(B,H,C)->(B,H,C)",
+      "op": null,
+      "provides": [],
+      "consumes": [
+        "means"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "name": "fwm_slot",
+      "passed": true,
+      "detail": "全部槽位合法"
+    },
+    {
+      "name": "fwm_component",
+      "passed": true,
+      "detail": "组件引用全部在提案内"
+    },
+    {
+      "name": "fwm_glue",
+      "passed": true,
+      "detail": "glue 段无组件"
+    },
+    {
+      "name": "fwm_glue_op",
+      "passed": true,
+      "detail": "glue 全部是纯形状变换"
+    },
+    {
+      "name": "fwm_glue_shape",
+      "passed": true,
+      "detail": "glue 的 op 与声明形状一致"
+    },
+    {
+      "name": "fwm_coverage",
+      "passed": true,
+      "detail": "全部组件已映射"
+    },
+    {
+      "name": "fwm_contract_chain",
+      "passed": true,
+      "detail": "相邻段形状全部衔接"
+    },
+    {
+      "name": "fwm_boundary",
+      "passed": true,
+      "detail": "装配链首末形状为 (B,L,C) -> (B,H,C)"
+    },
+    {
+      "name": "fwm_component_contract",
+      "passed": true,
+      "detail": "7 个组件的形状与提案一致"
+    },
+    {
+      "name": "fwm_state",
+      "passed": true,
+      "detail": "跨段状态闭合"
+    }
+  ],
+  "verify": null,
+  "usage": {
+    "calls": 33,
+    "prompt_tokens": 297269,
+    "completion_tokens": 17536,
+    "cache_hit_tokens": 271488,
+    "cache_miss_tokens": 25781
+  },
+  "run_id": "zoo10-gate-v2",
+  "shape_gate": {
+    "ok": 6,
+    "failed": 0,
+    "skipped": 1,
+    "details": [
+      {
+        "component": "instance_norm",
+        "passed": true,
+        "skipped": false,
+        "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致"
+      },
+      {
+        "component": "channel_independence",
+        "passed": true,
+        "skipped": false,
+        "detail": "(4, 96, 7) -> (28, 96) 前向形状一致"
+      },
+      {
+        "component": "patch_embedding",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 96) -> (28, 12, 32) 前向形状一致"
+      },
+      {
+        "component": "transformer_encoder",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 12, 32) -> (28, 12, 32) 前向形状一致"
+      },
+      {
+        "component": "flatten_head",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 12, 32) -> (28, 24) 前向形状一致"
+      },
+      {
+        "component": "reverse_channel",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 24) -> (4, 24, 7) 前向形状一致"
+      },
+      {
+        "component": "reverse_norm",
+        "passed": true,
+        "skipped": true,
+        "detail": "跳过（需要外部状态）：forward 需要外部状态 ['means']（ValueError: reverse_norm: self.means is None; the normalization stage must assign it before calling forward.）；本门不判失败，交由分段表的 provides/consumes 与 fwm_state 检查"
+      }
+    ]
+  },
+  "traceback": "Traceback (most recent call last):\n  File \"D:\\tscomp_decomposit\\zoo\\run_llm.py\", line 246, in run_one\n    y1 = f_c(x)\n  File \"D:\\tscomp_decomposit\\.venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1787, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^\n  File \"D:\\tscomp_decomposit\\.venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1798, in _call_impl\n    return forward_call(*args, **kwargs)\n  File \"D:\\tscomp_decomposit\\zoo\\runner.py\", line 83, in forward\n    out = inst(x)\n  File \"D:\\tscomp_decomposit\\.venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1787, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^\n  File \"D:\\tscomp_decomposit\\.venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1798, in _call_impl\n    return forward_call(*args, **kwargs)\n  File \"D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\reverse_norm.py\", line 60, in forward\n    self._check_stat(\"stdev\", self.stdev, x)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"D:\\tscomp_decomposit\\zoo\\generated\\patchtst\\reverse_norm.py\", line 23, in _check_stat\n    raise ValueError(\n    ...<2 lines>...\n    )\nValueError: reverse_norm: self.stdev is None; the normalization stage must assign it before calling forward.\n",
+  "seconds": 35.3
+}

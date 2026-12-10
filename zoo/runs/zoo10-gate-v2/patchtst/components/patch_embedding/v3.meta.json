@@ -1,0 +1,19 @@
+{
+  "component": "patch_embedding",
+  "slot": "embedding",
+  "contract": "(B*C,L)->(B*C,Np,d)",
+  "reason": "修复",
+  "weight_map": {
+    "patch_embedding.value_embedding.weight": "value_embedding.weight",
+    "patch_embedding.position_embedding.pe": "position_embedding.pe"
+  },
+  "triggered_by": [
+    "位置编码在 value_embedding 之后调用，但传入的是已投影的张量 x（形状 (B*C,Np,d_model)），PositionalEmbedding.forward 使用 x.size(1) 取 Np 个位置，返回 (1,Np,d_model)，与规划中“加正弦位置编码”语义一致，但需注意 pe 的 max_len=5000 对 Np 的截断风险（Np 超过 5000 时会广播失败），规划未声明该上限。",
+    "PositionalEmbedding 的 pe 形状为 (1,max_len,d_model)，state_dict key 为 patch_embedding.position_embedding.pe，与要求对齐；但该 buffer 是固定正弦编码，若下游期望可学习位置编码则不一致——规划明确为“正弦位置编码”，此处一致。",
+    "padding 默认取 configs.padding，若 configs 无 padding 属性则回退为 stride；规划描述为“ReplicationPad1d 尾部填充”，未明确 padding 值来源，存在与规划配置不一致的隐患。",
+    "value_embedding 使用 bias=False，state_dict 仅有 weight，与要求的 key patch_embedding.value_embedding.weight 对齐；但若规划期望带 bias 的线性投影则缺失 bias 参数。",
+    "unfold 后形状为 (B*C,Np,patch_len)，value_embedding 输入维度 patch_len 正确，输出 (B*C,Np,d_model)，与声明的 (B*C,L)->(B*C,Np,d_model) 一致。",
+    "位置编码加法：self.position_embedding(x) 中 x 已是 (B*C,Np,d_model)，forward 返回 self.pe[:, :Np] 形状 (1,Np,d_model)，可正确广播相加，机制实现正确。"
+  ],
+  "version": 3
+}

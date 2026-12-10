@@ -1,0 +1,58 @@
+{
+  "components": [
+    {
+      "name": "channel_independent_encoder",
+      "slot": "channel_adaptation",
+      "role": "implement-new",
+      "contract": "(B,L,C)->(B*C,L)",
+      "mechanism": "将通道维折入 batch，使每个变量独立建模",
+      "weight_keys": [],
+      "source_module": null
+    },
+    {
+      "name": "gru_encoder",
+      "slot": "backbone",
+      "role": "implement-new",
+      "contract": "(B*C,L,1)->(B*C,1,32)",
+      "mechanism": "单层 GRU 逐时间步编码序列并取末步隐状态",
+      "weight_keys": [
+        "gru.weight_ih_l0",
+        "gru.weight_hh_l0",
+        "gru.bias_ih_l0",
+        "gru.bias_hh_l0"
+      ],
+      "source_module": "gru"
+    },
+    {
+      "name": "linear_prediction_head",
+      "slot": "output_head",
+      "role": "implement-new",
+      "contract": "(B*C,32)->(B*C,H)",
+      "mechanism": "线性层将末步隐状态映射为预测长度",
+      "weight_keys": [
+        "head.weight",
+        "head.bias"
+      ],
+      "source_module": "head"
+    },
+    {
+      "name": "channel_restore",
+      "slot": "reverse_adaptation",
+      "role": "implement-new",
+      "contract": "(B*C,H)->(B,H,C)",
+      "mechanism": "将折入 batch 的通道维展开回 (B,H,C)",
+      "weight_keys": [],
+      "source_module": null
+    }
+  ],
+  "glue": [
+    "输入 (B,L,C) 经 permute(0,2,1) 与 reshape 变为 (B*C,L,1)",
+    "GRU 输出 out[:, -1, :] 取末步隐状态",
+    "预测 (B*C,H) 经 reshape 为 (B,C,H) 再 permute(0,2,1) 为 (B,H,C)"
+  ],
+  "notes": [
+    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+  ],
+  "weight_coverage": 6,
+  "weight_total": 6
+}

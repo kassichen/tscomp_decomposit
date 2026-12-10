@@ -1,0 +1,15 @@
+{
+  "component": "flatten_head",
+  "slot": "output_head",
+  "contract": "(B*C,Np,d)->(B*C,H)",
+  "reason": "修复",
+  "weight_map": {
+    "head.linear.weight": "head.linear.weight",
+    "head.linear.bias": "head.linear.bias"
+  },
+  "triggered_by": [
+    "确定性检查「import」未通过：module '_comp' has no attribute 'flatten_head'",
+    "确定性检查「shape_run」未通过：flatten_head 未注册（类名与组件名不一致？）"
+  ],
+  "version": 2
+}

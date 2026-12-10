@@ -1,0 +1,14 @@
+{
+  "component": "channel_independent_linear",
+  "slot": "channel_adaptation",
+  "contract": "(B,L,C)->(B*C,L)",
+  "reason": "修复",
+  "weight_map": {
+    "linear.weight": "linear.weight",
+    "linear.bias": "linear.bias"
+  },
+  "triggered_by": [
+    "确定性检查「shape_run」未通过：形状不符：按声明输入 (4, 96, 7) 前向，实际输出 (28, 24)，但声明输出是 (28, 96)"
+  ],
+  "version": 2
+}

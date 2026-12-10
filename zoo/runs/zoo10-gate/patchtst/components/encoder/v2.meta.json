@@ -1,0 +1,39 @@
+{
+  "component": "encoder",
+  "slot": "backbone",
+  "contract": "(B*C,Np,d)->(B*C,Np,d)",
+  "reason": "修复",
+  "weight_map": {
+    "encoder.attn_layers.0.attention.query_projection.weight": "encoder.attn_layers.0.attention.query_projection.weight",
+    "encoder.attn_layers.0.attention.query_projection.bias": "encoder.attn_layers.0.attention.query_projection.bias",
+    "encoder.attn_layers.0.attention.key_projection.weight": "encoder.attn_layers.0.attention.key_projection.weight",
+    "encoder.attn_layers.0.attention.key_projection.bias": "encoder.attn_layers.0.attention.key_projection.bias",
+    "encoder.attn_layers.0.attention.value_projection.weight": "encoder.attn_layers.0.attention.value_projection.weight",
+    "encoder.attn_layers.0.attention.value_projection.bias": "encoder.attn_layers.0.attention.value_projection.bias",
+    "encoder.attn_layers.0.attention.out_projection.weight": "encoder.attn_layers.0.attention.out_projection.weight",
+    "encoder.attn_layers.0.attention.out_projection.bias": "encoder.attn_layers.0.attention.out_projection.bias",
+    "encoder.attn_layers.0.conv1.weight": "encoder.attn_layers.0.conv1.weight",
+    "encoder.attn_layers.0.conv1.bias": "encoder.attn_layers.0.conv1.bias",
+    "encoder.attn_layers.0.conv2.weight": "encoder.attn_layers.0.conv2.weight",
+    "encoder.attn_layers.0.conv2.bias": "encoder.attn_layers.0.conv2.bias",
+    "encoder.attn_layers.0.norm1.weight": "encoder.attn_layers.0.norm1.weight",
+    "encoder.attn_layers.0.norm1.bias": "encoder.attn_layers.0.norm1.bias",
+    "encoder.attn_layers.0.norm2.weight": "encoder.attn_layers.0.norm2.weight",
+    "encoder.attn_layers.0.norm2.bias": "encoder.attn_layers.0.norm2.bias",
+    "encoder.norm.1.weight": "encoder.norm.1.weight",
+    "encoder.norm.1.bias": "encoder.norm.1.bias",
+    "encoder.norm.1.running_mean": "encoder.norm.1.running_mean",
+    "encoder.norm.1.running_var": "encoder.norm.1.running_var",
+    "encoder.norm.1.num_batches_tracked": "encoder.norm.1.num_batches_tracked"
+  },
+  "triggered_by": [
+    "BatchNorm1d 的通道数配置错误：norm_layer 使用 Transpose(1,2) 后接 BatchNorm1d(configs.d_model)，但输入形状为 (B*C, Np, d)，转置后为 (B*C, d, Np)，BatchNorm1d 的通道维应为 d_model，此处 configs.d_model 与 d 是否一致取决于调用方；若 d != d_model 则形状不匹配，且规划未明确 d 与 d_model 的关系，存在隐患。",
+    "FullAttention 的 mask_flag 被硬编码为 False（FullAttention(False, ...)），与规划中“FullAttention 自注意力”一致，但规划未说明是否需要因果掩码；若下游依赖因果性则机制缺失，需确认。",
+    "Encoder.forward 在 conv_layers 为 None 时对每个 attn_layer 都传入同一 delta，且未处理 attn_mask 在最后一层（conv_layers 分支中最后一层调用未传 attn_mask），与标准 Informer 实现一致但规划未描述该分支，属实现细节偏差风险。",
+    "规划声明张量形状约束为 (B*C,Np,d)->(B*C,Np,d)，但代码中 Encoder 直接接收 x 并做注意力，未显式处理 B*C 展平；若调用方未预先 reshape，则 BatchNorm1d 的 batch 维语义与规划不符，需确认展平责任归属。",
+    "state_dict key 对齐：encoder.norm.1.* 对应 nn.Sequential 中索引 1 的 BatchNorm1d，代码结构正确；但 encoder.attn_layers.0.attention.* 与 encoder.attn_layers.0.conv1/conv2/norm1/norm2 均存在，key 命名对齐无误——此项无问题。",
+    "规划描述“Conv1d 前馈+残差 LayerNorm”，代码中 conv1/conv2 为 kernel_size=1 的 Conv1d，符合；但 EncoderLayer 中 y = x = self.norm1(x) 后接 conv 前馈，残差为 x + y，与规划一致——此项无问题。",
+    "configs 属性依赖（factor、dropout、d_model、n_heads、d_ff、activation、e_layers）未在规划中列出，若 configs 缺少任一属性会运行时报错，需确认配置契约。"
+  ],
+  "version": 2
+}

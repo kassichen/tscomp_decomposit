@@ -1,0 +1,231 @@
+{
+  "model": "DLinear",
+  "key": "dlinear",
+  "stage": "forward_mappings",
+  "error": "RuntimeError: forwardMappings 生成失败: ['glue 的 op 推不出声明的形状: [\"flatten_to_channel_independent: reshape [\\'-1\\', \\'L\\'] 不能由 (\\'B\\', \\'C\\', \\'L\\') 连续合并/拆分得到（若要换维序，请改用 permute）\"]', '形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"trend_linear_head((\\'B*C\\', \\'H\\')) -> seasonal_linear_head((\\'B*C\\', \\'L\\'))\"]']",
+  "proposal": {
+    "components": [
+      {
+        "name": "series_decomposition",
+        "slot": "decomposition",
+        "role": "implement-new",
+        "contract": "(B,L,C)->(B,L,C)",
+        "mechanism": "用边缘复制补齐的移动平均得到趋势分量，原序列减趋势得到季节分量",
+        "weight_keys": [],
+        "source_module": "decomp"
+      },
+      {
+        "name": "trend_linear_head",
+        "slot": "output_head",
+        "role": "implement-new",
+        "contract": "(B*C,L)->(B*C,H)",
+        "mechanism": "对趋势分量按通道独立做线性映射，输出 H 步趋势预测",
+        "weight_keys": [
+          "linear_trend.weight",
+          "linear_trend.bias"
+        ],
+        "source_module": "linear_trend"
+      },
+      {
+        "name": "seasonal_linear_head",
+        "slot": "output_head",
+        "role": "implement-new",
+        "contract": "(B*C,L)->(B*C,H)",
+        "mechanism": "对季节分量按通道独立做线性映射，输出 H 步季节预测",
+        "weight_keys": [
+          "linear_seasonal.weight",
+          "linear_seasonal.bias"
+        ],
+        "source_module": "linear_seasonal"
+      },
+      {
+        "name": "dual_branch_sum",
+        "slot": "attention_fusion",
+        "role": "implement-new",
+        "contract": "(B*C,H)->(B*C,H)",
+        "mechanism": "趋势与季节两路预测逐元素相加融合",
+        "weight_keys": [],
+        "source_module": null
+      }
+    ],
+    "glue": [
+      "输入 (B,L,C) 经 permute 转成 (B,C,L) 后折成 (B*C,L) 送入两路线性头",
+      "两路线性输出相加后 reshape/permute 回 (B,H,C)"
+    ],
+    "notes": [
+      "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+    ],
+    "weight_coverage": 4,
+    "weight_total": 4
+  },
+  "components": [
+    {
+      "name": "series_decomposition",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\dlinear\\series_decomposition.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "series_decomposition 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "series_decomposition 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致（返回 2 元组，取第 1 个）",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0
+    },
+    {
+      "name": "trend_linear_head",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\dlinear\\trend_linear_head.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "trend_linear_head 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "trend_linear_head 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 96) -> (28, 24) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 2
+    },
+    {
+      "name": "seasonal_linear_head",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\dlinear\\seasonal_linear_head.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "seasonal_linear_head 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "seasonal_linear_head 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 96) -> (28, 24) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 2
+    },
+    {
+      "name": "dual_branch_sum",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\dlinear\\dual_branch_sum.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "dual_branch_sum 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "dual_branch_sum 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "跳过（需要外部状态）：forward 需要外部状态 ['trend_pred', 'seasonal_pred']（RuntimeError: dual_branch_sum: trend_pred / seasonal_pred 未注入，装配器需在 forward 前设置这两个属性。）；本门不判失败，交由分段表的 provides/consumes 与 fwm_state 检查",
+          "skipped": true
+        }
+      ],
+      "n_weight_map": 0
+    }
+  ],
+  "fwm": [],
+  "checks": [],
+  "verify": null,
+  "usage": {
+    "calls": 25,
+    "prompt_tokens": 28910,
+    "completion_tokens": 7003,
+    "cache_hit_tokens": 16000,
+    "cache_miss_tokens": 12910
+  },
+  "run_id": "zoo10-gate-v2",
+  "shape_gate": {
+    "ok": 3,
+    "failed": 0,
+    "skipped": 1,
+    "details": [
+      {
+        "component": "series_decomposition",
+        "passed": true,
+        "skipped": false,
+        "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致（返回 2 元组，取第 1 个）"
+      },
+      {
+        "component": "trend_linear_head",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 96) -> (28, 24) 前向形状一致"
+      },
+      {
+        "component": "seasonal_linear_head",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 96) -> (28, 24) 前向形状一致"
+      },
+      {
+        "component": "dual_branch_sum",
+        "passed": true,
+        "skipped": true,
+        "detail": "跳过（需要外部状态）：forward 需要外部状态 ['trend_pred', 'seasonal_pred']（RuntimeError: dual_branch_sum: trend_pred / seasonal_pred 未注入，装配器需在 forward 前设置这两个属性。）；本门不判失败，交由分段表的 provides/consumes 与 fwm_state 检查"
+      }
+    ]
+  },
+  "traceback": "Traceback (most recent call last):\n  File \"D:\\tscomp_decomposit\\zoo\\run_llm.py\", line 215, in run_one\n    fwm = stage2.generate_forward_mappings(proposal)\n  File \"D:\\tscomp_decomposit\\framework\\llm_stage2.py\", line 660, in generate_forward_mappings\n    raise RuntimeError(f\"forwardMappings 生成失败: {last or failures}\")\nRuntimeError: forwardMappings 生成失败: ['glue 的 op 推不出声明的形状: [\"flatten_to_channel_independent: reshape [\\'-1\\', \\'L\\'] 不能由 (\\'B\\', \\'C\\', \\'L\\') 连续合并/拆分得到（若要换维序，请改用 permute）\"]', '形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"trend_linear_head((\\'B*C\\', \\'H\\')) -> seasonal_linear_head((\\'B*C\\', \\'L\\'))\"]']\n",
+  "seconds": 24.6
+}

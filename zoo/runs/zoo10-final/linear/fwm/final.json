@@ -1,0 +1,29 @@
+[
+  {
+    "segment": "input_layout",
+    "slot": "glue",
+    "component": null,
+    "contract": "(B,L,C)->(B,C,L)",
+    "op": [
+      {
+        "op": "permute",
+        "dims": [
+          0,
+          2,
+          1
+        ]
+      }
+    ],
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "linear_forecast",
+    "slot": "output_head",
+    "component": "linear_forecast",
+    "contract": "(B,C,L)->(B,H,C)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  }
+]

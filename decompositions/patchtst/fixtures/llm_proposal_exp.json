@@ -5,9 +5,20 @@
       "name": "instance_norm",
       "slot": "normalization",
       "role": "implement-new",
-      "source": "models/PatchTST.py: Model.forward (inline instance norm)",
+      "source": "models/PatchTST.py:forward（内联均值/方差去均值与缩放）",
       "contract": "(B,L,C)->(B,L,C)",
-      "mechanism": "Per-channel time-dimension standardization (mean/std) applied before patching.",
+      "mechanism": "按时间维对每个变量求均值方差做 RevIN 式实例归一化",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": null
+    },
+    {
+      "name": "channel_independence",
+      "slot": "channel_adaptation",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:forward（permute+reshape 将 C 折入 batch）",
+      "contract": "(B,L,C)->(B*C,L)",
+      "mechanism": "通道独立：把变量维折进 batch，各变量共享同一模型",
       "implement_new": true,
       "weight_keys": [],
       "source_module": null
@@ -16,9 +27,9 @@
       "name": "patch_embedding",
       "slot": "embedding",
       "role": "implement-new",
-      "source": "layers/Embed.py: PatchEmbedding.forward",
-      "contract": "(B,C,L)->(B,C,N,d)",
-      "mechanism": "Patch tokenization by unfolding each channel into overlapping patches, then linear value projection to d_model and adding sinusoidal positional embedding.",
+      "source": "layers/Embed.py:PatchEmbedding（ReplicationPad1d+unfold+Linear+正弦位置编码+dropout）",
+      "contract": "(B*C,L)->(B*C,Np,d)",
+      "mechanism": "尾部填充后按 patch_len/stride 切块，线性投影到 d_model 并加固定正弦位置编码",
       "implement_new": true,
       "weight_keys": [
         "patch_embedding.value_embedding.weight",
@@ -30,9 +41,9 @@
       "name": "transformer_encoder",
       "slot": "backbone",
       "role": "implement-new",
-      "source": "layers/Transformer_EncDec.py: Encoder.forward",
-      "contract": "(B*C,N,d)->(B*C,N,d)",
-      "mechanism": "Channel-independent shared Transformer encoder with 2 layers of multi-head self-attention, position-wise FFN, residual + layer normalization, and output BatchNorm1d.",
+      "source": "layers/Transformer_EncDec.py:Encoder/EncoderLayer + layers/SelfAttention_Family.py:FullAttention",
+      "contract": "(B*C,Np,d)->(B*C,Np,d)",
+      "mechanism": "堆叠编码层：多头 FullAttention 自注意力+残差+LayerNorm+两层 1x1 Conv 前馈，末端 BatchNorm 归一化",
       "implement_new": true,
       "weight_keys": [
         "encoder.attn_layers.0.attention.query_projection.weight",
@@ -79,9 +90,9 @@
       "name": "flatten_head",
       "slot": "output_head",
       "role": "implement-new",
-      "source": "models/PatchTST.py: FlattenHead.forward",
-      "contract": "(B,C,N,d)->(B,H,C)",
-      "mechanism": "Flatten patch_num and d_model then map to target_window via shared linear projection.",
+      "source": "models/PatchTST.py:FlattenHead（flatten+Linear+dropout）",
+      "contract": "(B*C,Np,d)->(B*C,H)",
+      "mechanism": "将 [d_model x patch_num] 展平后线性映射到预测长度 H",
       "implement_new": true,
       "weight_keys": [
         "head.linear.weight",
@@ -90,23 +101,35 @@
       "source_module": "head"
     },
     {
-      "name": "instance_denorm",
+      "name": "reverse_channel",
+      "slot": "reverse_adaptation",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:forward（reshape+permute 将 C 从 batch 展开）",
+      "contract": "(B*C,H)->(B,H,C)",
+      "mechanism": "把折进 batch 的通道维展开回通道依赖布局",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": null
+    },
+    {
+      "name": "denorm",
       "slot": "reverse_norm",
       "role": "implement-new",
-      "source": "models/PatchTST.py: Model.forward (inline denorm)",
+      "source": "models/PatchTST.py:forward（用输入窗口 means/stdev 反归一化）",
       "contract": "(B,H,C)->(B,H,C)",
-      "mechanism": "Reverse instance normalization by multiplying stored stdev and adding mean.",
+      "mechanism": "用实例归一化保存的均值方差还原预测量纲",
       "implement_new": true,
       "weight_keys": [],
       "source_module": null
     }
   ],
   "glue": [
-    "Input channel permutation: x.permute(0,2,1) from (B,L,C) to (B,C,L) before patch embedding.",
-    "Channel-independent flatten: reshape (B,C,N,d) to (B*C,N,d) before shared encoder; reshape back to (B,C,N,d) after encoder.",
-    "Output head permute: (B,C,H) to (B,H,C) after linear projection."
+    "forward 中 x.permute(0,2,1) 与 reshape(-1, L) 将通道折入 batch",
+    "patch_embedding 内 unfold 产生的 patch 序列 reshape 为 (B*C, Np, d)",
+    "encoder 输出 transpose 后 flatten 成 (B*C, d*Np) 送入 head",
+    "head 输出 reshape 回 (B*C, H) 并 permute 回 (B,H,C)"
   ],
   "granularity_notes": [
-    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 胶水拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
   ]
 }

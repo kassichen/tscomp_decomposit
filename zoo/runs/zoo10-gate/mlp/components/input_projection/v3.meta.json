@@ -1,0 +1,14 @@
+{
+  "component": "input_projection",
+  "slot": "embedding",
+  "contract": "(B*C,L)->(B*C,1,32)",
+  "reason": "修复",
+  "weight_map": {
+    "fc1.weight": "fc1.weight",
+    "fc1.bias": "fc1.bias"
+  },
+  "triggered_by": [
+    "确定性检查「shape_run」未通过：按声明输入 (28, 96) 前向失败：RuntimeError: permute(sparse_coo): number of dimensions in the tensor input does not match the length of the desired ordering of dimensions i.e. input.dim() = 2 is not equal to len(dims) = 3"
+  ],
+  "version": 3
+}

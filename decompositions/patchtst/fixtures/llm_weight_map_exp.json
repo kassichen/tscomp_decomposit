@@ -1,5 +1,6 @@
 {
   "instance_norm": {},
+  "channel_independence": {},
   "patch_embedding": {
     "patch_embedding.value_embedding.weight": "value_embedding.weight",
     "patch_embedding.position_embedding.pe": "position_embedding.pe"
@@ -47,5 +48,6 @@
     "head.linear.weight": "head.linear.weight",
     "head.linear.bias": "head.linear.bias"
   },
-  "instance_denorm": {}
+  "reverse_channel": {},
+  "denorm": {}
 }

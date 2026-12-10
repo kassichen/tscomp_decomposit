@@ -1,7 +1,7 @@
 """PatchTST 拆解驱动：按论文三阶段流水线跑一次完整拆解（模式 B 复现）。
 
-  Decomposition Proposal    ->  proposal.py 的 Proposal（组件边界 + 契约）
-  Component Implementation  ->  components/*.py + 确定性契约检查（语法/导入/注册/shape/finite/冒烟）
+  Decomposition Proposal    ->  proposal.py 的 Proposal（组件划分 + 每个组件的输入输出形状）
+  Component Implementation  ->  components/*.py + 确定性检查（语法/导入/注册/形状/有限性/冒烟）
   Global Consolidation      ->  verify.py 端到端 ExecCheck + 失败签名 + verified 池
 
 产物写入 fixtures/（model_queue / component_manifest / forward_mappings）
@@ -101,7 +101,7 @@ class PatchTSTProposal(DecompositionProposal):
 
 # ---------------------------------------------------------------- 阶段二
 class PatchTSTImplementation(ComponentImplementation):
-    """Agentimp 的 PatchTST 实例（Eq. 4）+ 确定性契约检查。"""
+    """Agentimp 的 PatchTST 实例（Eq. 4）+ 确定性检查。"""
 
     def __init__(self, configs, rimpl=3):
         super().__init__(rimpl=rimpl)
@@ -317,12 +317,12 @@ def build_report(proposal, candidates, result, e2e, comp_table, grad):
         "| 阶段 | 论文对应 | 结果 |",
         "|---|---|---|",
         "| Decomposition Proposal | Eq. 3（Agentexp/Agentplan/评审迭代） | 4 个机制组件 + 3 段 glue |",
-        "| Component Implementation | Eq. 4（Agentimp + 确定性契约检查） | 4/4 契约检查全过 |",
+        "| Component Implementation | Eq. 4（Agentimp + 确定性检查） | 4/4 检查全过 |",
         f"| Global Consolidation | Eq. 5（ExecCheck + 失败签名） | {'0 失败签名，全部 verified' if not result['signatures'] else '存在失败签名'} |",
         "",
         "## 2. 组件清单（component_manifest）",
         "",
-        "| 组件 | 槽位 | role | 参数 | 权重映射 | 契约检查 |",
+        "| 组件 | 槽位 | role | 参数 | 权重映射 | 确定性检查 |",
         "|---|---|---|---|---|---|",
     ]
     for cand in candidates:
@@ -335,7 +335,7 @@ def build_report(proposal, candidates, result, e2e, comp_table, grad):
         "",
         "## 3. Forward 段 → 组件映射（forward_mappings）",
         "",
-        "| order | forward 段 | 槽位 | 组件 | 契约 | 源码 |",
+        "| order | forward 段 | 槽位 | 组件 | 张量形状约束 | 源码 |",
         "|---|---|---|---|---|---|",
     ]
     for m in FORWARD_MAPPINGS:

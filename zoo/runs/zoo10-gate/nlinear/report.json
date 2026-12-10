@@ -1,0 +1,182 @@
+{
+  "model": "NLinear",
+  "key": "nlinear",
+  "stage": "forward_mappings",
+  "error": "RuntimeError: forwardMappings 生成失败: [\"组件形状与提案不一致: ['channel_independent_linear(channel_independent_linear): 分段表写 (B,L,C)->(B*C,H) ≠ 提案写 (B,L,C)->(B*C,L)']\"]",
+  "proposal": {
+    "components": [
+      {
+        "name": "last_value_shift",
+        "slot": "normalization",
+        "role": "implement-new",
+        "contract": "(B,L,C)->(B,L,C)",
+        "mechanism": "用窗口最后一步的值（detach 不参与梯度）减去输入，使线性层只学习增量",
+        "weight_keys": [],
+        "source_module": null
+      },
+      {
+        "name": "channel_independent_linear",
+        "slot": "channel_adaptation",
+        "role": "implement-new",
+        "contract": "(B,L,C)->(B*C,L)",
+        "mechanism": "permute 把通道折进 batch 维，配合共享线性层对每个通道单独做时间维线性预测",
+        "weight_keys": [
+          "linear.weight",
+          "linear.bias"
+        ],
+        "source_module": "linear"
+      },
+      {
+        "name": "last_value_add_back",
+        "slot": "reverse_norm",
+        "role": "implement-new",
+        "contract": "(B,H,C)->(B,H,C)",
+        "mechanism": "把平移项加回预测结果，恢复原始量级",
+        "weight_keys": [],
+        "source_module": null
+      }
+    ],
+    "glue": [
+      "permute(0,2,1) 将 (B,L,C) 转为 (B,C,L) 以送入通道独立线性层",
+      "permute 将线性输出 (B,C,H) 转回 (B,H,C)"
+    ],
+    "notes": [
+      "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+    ],
+    "weight_coverage": 2,
+    "weight_total": 2
+  },
+  "components": [
+    {
+      "name": "last_value_shift",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\nlinear\\last_value_shift.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "last_value_shift 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "last_value_shift 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0
+    },
+    {
+      "name": "channel_independent_linear",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\nlinear\\channel_independent_linear.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "channel_independent_linear 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "channel_independent_linear 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": false,
+          "detail": "形状不符：按声明输入 (4, 96, 7) 前向，实际输出 (28, 24)，但声明输出是 (28, 96)",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 2
+    },
+    {
+      "name": "last_value_add_back",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\nlinear\\last_value_add_back.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "last_value_add_back 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "last_value_add_back 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 24, 7) -> (4, 24, 7) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0
+    }
+  ],
+  "fwm": [],
+  "checks": [],
+  "verify": null,
+  "usage": {
+    "calls": 21,
+    "prompt_tokens": 21100,
+    "completion_tokens": 5620,
+    "cache_hit_tokens": 10496,
+    "cache_miss_tokens": 10604
+  },
+  "run_id": "zoo10-gate",
+  "shape_gate": {
+    "ok": 2,
+    "failed": 1,
+    "skipped": 0,
+    "details": [
+      {
+        "component": "last_value_shift",
+        "passed": true,
+        "skipped": false,
+        "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致"
+      },
+      {
+        "component": "channel_independent_linear",
+        "passed": false,
+        "skipped": false,
+        "detail": "形状不符：按声明输入 (4, 96, 7) 前向，实际输出 (28, 24)，但声明输出是 (28, 96)"
+      },
+      {
+        "component": "last_value_add_back",
+        "passed": true,
+        "skipped": false,
+        "detail": "(4, 24, 7) -> (4, 24, 7) 前向形状一致"
+      }
+    ]
+  },
+  "traceback": "Traceback (most recent call last):\n  File \"D:\\tscomp_decomposit\\zoo\\run_llm.py\", line 215, in run_one\n    fwm = stage2.generate_forward_mappings(proposal)\n  File \"D:\\tscomp_decomposit\\framework\\llm_stage2.py\", line 630, in generate_forward_mappings\n    raise RuntimeError(f\"forwardMappings 生成失败: {last or failures}\")\nRuntimeError: forwardMappings 生成失败: [\"组件形状与提案不一致: ['channel_independent_linear(channel_independent_linear): 分段表写 (B,L,C)->(B*C,H) ≠ 提案写 (B,L,C)->(B*C,L)']\"]\n",
+  "seconds": 25.0
+}

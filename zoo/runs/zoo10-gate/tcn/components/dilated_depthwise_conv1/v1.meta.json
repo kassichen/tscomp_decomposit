@@ -1,0 +1,11 @@
+{
+  "component": "dilated_depthwise_conv1",
+  "slot": "backbone",
+  "contract": "(B,C,L)->(B,C,L)",
+  "reason": "首次生成",
+  "weight_map": {
+    "conv1.weight": "conv1.weight",
+    "conv1.bias": "conv1.bias"
+  },
+  "version": 1
+}

@@ -1,11 +1,14 @@
 {
+  "passed": true,
   "mappings": [
     {
       "segment": "norm",
       "slot": "normalization",
       "component": "Normalization",
       "contract": "(B,L,C)->(B,L,C)",
-      "op": null
+      "op": null,
+      "provides": [],
+      "consumes": []
     },
     {
       "segment": "permute",
@@ -21,21 +24,27 @@
             1
           ]
         }
-      ]
+      ],
+      "provides": [],
+      "consumes": []
     },
     {
       "segment": "patching+input encoding",
       "slot": "embedding",
       "component": "Tokenization",
       "contract": "(B,C,L)->(B*C,Np,d)",
-      "op": null
+      "op": null,
+      "provides": [],
+      "consumes": []
     },
     {
       "segment": "encoder",
       "slot": "backbone",
       "component": "Backbone",
       "contract": "(B*C,Np,d)->(B*C,Np,d)",
-      "op": null
+      "op": null,
+      "provides": [],
+      "consumes": []
     },
     {
       "segment": "reshape+permute",
@@ -61,14 +70,18 @@
             2
           ]
         }
-      ]
+      ],
+      "provides": [],
+      "consumes": []
     },
     {
       "segment": "flatten head",
       "slot": "output_head",
       "component": "OutputHead",
       "contract": "(B,C,d,Np)->(B,C,H)",
-      "op": null
+      "op": null,
+      "provides": [],
+      "consumes": []
     },
     {
       "segment": "permute",
@@ -84,14 +97,18 @@
             1
           ]
         }
-      ]
+      ],
+      "provides": [],
+      "consumes": []
     },
     {
       "segment": "denorm",
       "slot": "reverse_norm",
       "component": "Normalization",
       "contract": "(B,H,C)->(B,H,C)",
-      "op": null
+      "op": null,
+      "provides": [],
+      "consumes": []
     }
   ]
 }

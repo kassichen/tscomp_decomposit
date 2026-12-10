@@ -1,0 +1,16 @@
+{
+  "component": "gru_encoder",
+  "slot": "backbone",
+  "contract": "(B*C,L,1)->(B*C,L,32)",
+  "reason": "修复",
+  "weight_map": {
+    "gru.weight_ih_l0": "gru.weight_ih_l0",
+    "gru.weight_hh_l0": "gru.weight_hh_l0",
+    "gru.bias_ih_l0": "gru.bias_ih_l0",
+    "gru.bias_hh_l0": "gru.bias_hh_l0"
+  },
+  "triggered_by": [
+    "确定性检查「shape_run」未通过：形状不符：按声明输入 (28, 96, 1) 前向，实际输出 (28, 32)，但声明输出是 (28, 96, 32)"
+  ],
+  "version": 2
+}

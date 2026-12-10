@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10 个时序模型的拆解对比报告（最终版：阶段二形状检查 + 全过程记录）</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1a1a1a; --muted: #666;
+  --border: #e5e5e5; --accent: #2563eb; --code-bg: #f6f8fa;
+  --fail: #d93025; --pass: #1a7f37;
+}
+body { max-width: 980px; margin: 0 auto; padding: 32px 24px 80px;
+  font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--fg); line-height: 1.7; background: var(--bg); }
+h1 { font-size: 1.9em; border-bottom: 3px solid var(--accent); padding-bottom: 12px; }
+h2 { font-size: 1.45em; margin-top: 2.2em; border-bottom: 2px solid var(--border); padding-bottom: 8px; }
+h3 { font-size: 1.15em; margin-top: 1.6em; }
+h4 { font-size: 1.0em; margin-top: 1.3em; }
+blockquote { margin: 1em 0; padding: 8px 16px; border-left: 4px solid var(--accent);
+  background: #f0f5ff; color: #334; border-radius: 0 6px 6px 0; }
+blockquote p { margin: 4px 0; }
+code { background: var(--code-bg); padding: 2px 5px; border-radius: 4px;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 0.9em; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 14px 16px; overflow-x: auto; line-height: 1.5; }
+pre code { background: none; padding: 0; font-size: 0.85em; }
+table { border-collapse: collapse; margin: 1.2em 0; width: 100%; font-size: 0.94em; }
+th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+th { background: #f0f5ff; font-weight: 600; }
+tr:nth-child(even) { background: #fafafa; }
+.mermaid { text-align: center; margin: 1.2em 0; }
+.mermaid svg { max-width: 100%; height: auto; }
+hr { border: none; border-top: 1px solid var(--border); margin: 2em 0; }
+a { color: var(--accent); }
+ul, ol { padding-left: 1.5em; }
+li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1 id="10">10 个时序模型的拆解对比报告（最终版：阶段二形状检查 + 全过程记录）</h1>
+<blockquote>
+<p>框架：本仓库 <code>framework/</code>（论文 TSCOMP 三阶段：提案 → 实现 → 装配验证）
+判据：端到端 <code>torch.allclose(atol=1e-5, rtol=1e-4)</code>，max|Δ| 为同一输入下两模型输出的最大绝对误差
+统一配置：<code>seq_len=96, pred_len=24, enc_in=7</code>，隐维 <code>d_model=32</code>
+代码：<code>zoo/</code>（模型库、参考拆解、通用装配器、LLM 驱动），产物：<code>zoo/results/</code>
+本轮 run：<code>zoo/runs/zoo10-final</code>（10 模型），真实 DeepSeek</p>
+</blockquote>
+<h2 id="0">0. 结论摘要</h2>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>参考拆解（人工组件）</td>
+<td><strong>10/10 精确等价</strong>，全部 maxΔ = 0，参数量与原模型逐位一致</td>
+</tr>
+<tr>
+<td>LLM agent 三阶段拆解</td>
+<td><strong>6/10 精确等价</strong>（Linear、NLinear、MLP、TCN、iTransformer、TSMixer），上轮 4/10</td>
+</tr>
+<tr>
+<td>阶段二形状检查</td>
+<td><strong>33 过 / 0 败 / 3 跳过</strong>（跳过的是 <code>denorm</code> 一类需要外部状态的组件）→ 上轮「组件实际输出形状 ≠ 声明形状」这类错误已被前移并修掉</td>
+</tr>
+<tr>
+<td>全过程记录</td>
+<td>10 模型共 <strong>62 版组件代码、439 条事件、165 次 LLM 往返回执、20 次分段表尝试</strong>；原生实验另存 17 版代码 / 102 条事件</td>
+</tr>
+<tr>
+<td>成本</td>
+<td>165 次调用、416k input token、前缀缓存命中 78.6%、总耗时 223s</td>
+</tr>
+</tbody>
+</table>
+<p>一句话：<strong>按声明形状跑一遍的检查把「组件形状写错」这一类错误消灭了，通过率从 4/10 提到 6/10；剩下 4 个失败都不在组件形状，而在装配语义（并行分支、<code>reshape -1</code> 替代索引切片）与权重读取顺序（展平维序）——静态检查全过仍不等于拆解正确。</strong></p>
+<h2 id="1">1. 实验设置</h2>
+<p>两条对照线，用同一套装配器与同一份判据：</p>
+<ul>
+<li><strong>参考拆解</strong>：每个模型人工写组件 + 装配分段表 + 权重映射（<code>zoo/decomp/&lt;model&gt;.py</code>），灌原模型权重后比数值。这条线检验「框架能不能表达这个模型」。</li>
+<li><strong>LLM 拆解</strong>：真实 DeepSeek 调用，阶段一读源码出提案（含 weight_keys 划分），阶段二生成组件代码 + 装配分段表，再按 LLM 自己产出的东西装配、灌权重、比数值（<code>zoo/run_llm.py</code>）。这条线检验「agent 能不能拆对」。</li>
+</ul>
+<p>本轮在阶段二加了两样东西：</p>
+<ul>
+<li><strong>按声明形状跑一遍的检查</strong> <code>framework/shape_probe.py</code>：按组件声明的输入形状造一个示例输入张量，实例化后真跑一遍 <code>forward</code>，比对输出形状与数值有限性；失败详情进入修复闭环。原先只有语法 / 导入 / 注册三项静态检查。</li>
+<li><strong>全过程记录</strong> <code>framework/runlog.py</code>：每次 run 一个目录，事件流 + 每一版代码 + 每次 LLM 往返 + 每轮分段表尝试都落盘；<code>zoo/compare_runs.py</code> 负责跨 run / 跨版本的代码 diff。<code>zoo/run_llm.py</code> 与 <code>decompose_llm.py</code> 两个入口都已接入。</li>
+</ul>
+<p>实验设置全貌：</p>
+<pre><code class="language-mermaid">flowchart TD
+    A[参考拆解（人工组件）&lt;br/&gt;人工组件 + 装配分段表 + 权重映射] --&gt; C[同一套装配器 zoo/runner.py&lt;br/&gt;灌原模型权重，逐位对齐参数]
+    B[LLM 拆解（真实 DeepSeek）&lt;br/&gt;阶段一提案 → 阶段二组件 + 分段表] --&gt; C
+    C --&gt; D[同一份判据：端到端 allclose&lt;br/&gt;maxΔ 与 atol=1e-5 / rtol=1e-4]
+    D --&gt; E[按声明形状跑一遍（阶段二）&lt;br/&gt;示例输入张量真跑 forward，比输出形状]
+    D --&gt; F[全过程记录&lt;br/&gt;每版代码 + 每次 LLM 往返 + 每轮分段表]
+</code></pre>
+<p>模型选择（都是长程预测里结构简单、机制有代表性的一批）：</p>
+<table>
+<thead>
+<tr>
+<th>家族</th>
+<th>模型</th>
+<th>核心机制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>线性</td>
+<td>Linear / NLinear / DLinear</td>
+<td>直接线性 / 减最后值再线性 / 趋势季节分解双线性</td>
+</tr>
+<tr>
+<td>MLP</td>
+<td>MLP / TSMixer</td>
+<td>两层全连接 / 时间混合 + 通道混合</td>
+</tr>
+<tr>
+<td>循环·卷积</td>
+<td>GRU / TCN</td>
+<td>循环编码 / 深度可分离膨胀卷积</td>
+</tr>
+<tr>
+<td>Transformer</td>
+<td>Transformer / iTransformer / PatchTST</td>
+<td>通道混合注意力 / 变量当 token / patch token</td>
+</tr>
+</tbody>
+</table>
+<h2 id="2-1010">2. 参考拆解结果（10/10 精确等价）</h2>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">组件</th>
+<th style="text-align: right;">纯形状变换段</th>
+<th>参数量（组件/原模型）</th>
+<th style="text-align: right;">maxΔ</th>
+<th>判据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linear</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2</td>
+<td>2,328 / 2,328</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>NLinear</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td>2,328 / 2,328</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>DLinear</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td>4,656 / 4,656</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>MLP</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>3,896 / 3,896</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>GRU</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td>4,152 / 4,152</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>TCN</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td>2,384 / 2,384</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Transformer</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td>17,416 / 17,416</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>iTransformer</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td>12,664 / 12,664</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>TSMixer</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td>9,087 / 9,087</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>PatchTST</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">2</td>
+<td>18,360 / 18,360</td>
+<td style="text-align: right;">0.0</td>
+<td>PASS</td>
+</tr>
+</tbody>
+</table>
+<p>几个值得注意的拆法：</p>
+<ul>
+<li><strong>Linear 只有 1 个组件</strong>：整个模型就是一个 L→H 线性映射，两段 permute 是纯形状变换段。组件数本身不是拆解质量的指标。</li>
+<li><strong>DLinear 用了跨段状态总线</strong>：分解组件输出趋势、把季节分量挂到实例属性；趋势头给出趋势预测；季节头消费两者并相加。并行分支 + 相加在线性装配链里只能这样表达。</li>
+<li><strong>NLinear 是「减法—预测—加回」</strong>：最后值平移、线性、加回，状态总线上传一个 <code>last</code>。</li>
+<li><strong>GRU / TCN 的通道折叠</strong>：把 C 折进 batch（B*C）后逐通道独立处理，再展开回来；折叠/展开是独立槽位组件，不是纯形状变换段。</li>
+</ul>
+<h2 id="3-llm-agent-610">3. LLM agent 拆解结果（6/10 精确等价）</h2>
+<p>先给每个模型一条「拆解后的完整链路」——从输入 <code>(B,L,C)</code> 开始，按分段表顺序串起<strong>每一个段</strong>（组件 + 纯形状变换段），一直到最终输出 <code>(B,H,C)</code>。方括号 <code>[…]</code> 是纯形状变换段（只改形状、不算数值），<code>组件名</code> 是真正做计算的组件；形状来自阶段二分段表的形状约束声明。PASS/FAIL 见下方汇总表。</p>
+<p><strong>Linear</strong>（PASS）
+- 链路：<code>(B,L,C)</code> → [input_layout · permute] → <code>(B,C,L)</code> → <code>linear_forecast</code> 组件 → <code>(B,H,C)</code>
+- 原模型：<code>permute</code> → <code>nn.Linear(seq→pred)</code> → 输出</p>
+<p><strong>MLP</strong>（PASS）
+- 链路：<code>(B,L,C)</code> → [input_permute · permute+reshape] → <code>(B*C,L)</code> → <code>input_projection</code> 组件 <code>(B*C,L)→(B*C,1,32)</code> → <code>gelu_activation</code> 组件 <code>(B*C,1,32)→(B*C,1,32)</code> → <code>output_projection</code> 组件 <code>(B*C,1,32)→(B*C,1,24)</code> → [output_reshape · reshape+permute] → <code>(B,H,C)</code>
+- 原模型：<code>nn.Linear(seq→hidden)</code> → <code>GELU</code> → <code>nn.Linear(hidden→pred)</code></p>
+<p><strong>NLinear</strong>（PASS）
+- 链路：<code>(B,L,C)</code> → <code>instance_last_shift</code> 组件（产出 <code>last</code>）<code>(B,L,C)→(B,L,C)</code> → [channel_fold · permute+reshape] → <code>(B*C,L)</code> → <code>channel_independent_linear</code> 组件 <code>(B*C,L)→(B*C,H)</code> → [channel_unfold · reshape+permute] → <code>(B,H,C)</code> → <code>output_unshift</code> 组件（读 <code>last</code>）<code>(B,H,C)→(B,H,C)</code>
+- 原模型：<code>x - 最后值</code>（去基线）→ <code>nn.Linear(seq→pred)</code> → 加回基线</p>
+<p><strong>DLinear</strong>（FAIL）
+- 链路：<code>(B,L,C)</code> → <code>series_decomposition</code> 组件 <code>(B,L,C)→(B,L,C)</code>（分解出趋势 + 季节）→ 两路并行 <code>trend_linear_head</code> / <code>seasonal_linear_head</code> 各 <code>(B*C,L)→(B*C,H)</code> → <code>dual_branch_sum</code> 组件 <code>(B*C,H)→(B*C,H)</code> → [reshape+permute 还原] → <code>(B,H,C)</code>
+- 原模型：<code>SeriesDecomp</code> 分解成趋势 + 季节 → 两路各自 <code>nn.Linear(seq→pred)</code> → 相加</p>
+<p><strong>GRU</strong>（FAIL）
+- 链路：<code>(B,L,C)</code> → <code>channel_independence</code> 组件 <code>(B,L,C)→(B*C,L)</code> → [unsqueeze_last_dim · reshape] → <code>(B*C,L,1)</code> → <code>gru_encoder</code> 组件 <code>(B*C,L,1)→(B*C,L,32)</code> → [last_timestep · reshape，✗ 应切片却全展平] → <code>linear_head</code> 组件 <code>(B*C,32)→(B*C,H)</code> → <code>channel_restore</code> 组件 <code>(B*C,H)→(B,H,C)</code>
+- 原模型：通道折叠 → <code>nn.GRU</code> → 取最后时刻（索引切片）→ <code>nn.Linear(hidden→pred)</code></p>
+<p><strong>TCN</strong>（PASS）
+- 链路：<code>(B,L,C)</code> → [input_permute · permute] → <code>(B,C,L)</code> → <code>dilated_depthwise_conv1</code> 组件 <code>(B,C,L)→(B,C,L)</code> → <code>depthwise_conv2</code> 组件 <code>(B,C,L)→(B,C,L)</code> → <code>linear_output_head</code> 组件 <code>(B,C,L)→(B,H,C)</code>
+- 原模型：<code>Conv1d</code>（膨胀）→ <code>GELU</code> → <code>Conv1d</code> → <code>GELU</code> → <code>nn.Linear(seq→pred)</code></p>
+<p><strong>Transformer</strong>（FAIL）
+- 链路：<code>(B,L,C)</code> → <code>input_projection</code> 组件 <code>(B,L,C)→(B,L,d)</code> → <code>positional_encoding</code> 组件 <code>(B,L,d)→(B,L,d)</code> → <code>transformer_encoder</code> 组件 <code>(B,L,d)→(B,L,d)</code> → [last_timestep · reshape，✗ 应切片却全展平] → <code>prediction_head</code> 组件 <code>(B,d)→(B,H,C)</code>
+- 原模型：<code>embed + 位置编码</code> → <code>TransformerEncoder</code> → 取最后时刻（索引切片）→ <code>nn.Linear(d→pred×C)</code></p>
+<p><strong>iTransformer</strong>（PASS）
+- 链路：<code>(B,L,C)</code> → <code>variable_embedding</code> 组件 <code>(B,L,C)→(B,C,d)</code> → <code>variable_position_encoding</code> 组件 <code>(B,C,d)→(B,C,d)</code> → <code>inverted_transformer_encoder</code> 组件 <code>(B,C,d)→(B,C,d)</code> → <code>per_variable_prediction_head</code> 组件 <code>(B,C,d)→(B,H,C)</code>
+- 原模型：<code>embed + 位置编码</code>（变量级，<code>(B,C,d)</code>）→ <code>TransformerEncoder</code> → <code>nn.Linear(d→pred)</code></p>
+<p><strong>TSMixer</strong>（PASS）
+- 链路：<code>(B,L,C)</code> → <code>time_mixing</code> 组件 <code>(B,L,C)→(B,L,C)</code> → <code>feature_mixing</code> 组件 <code>(B,L,C)→(B,L,C)</code> → <code>output_head</code> 组件 <code>(B,L,C)→(B,H,C)</code>
+- 原模型：时间维 MLP 混合 + 残差 → 通道维 MLP 混合 + 残差 → <code>nn.Linear(seq→pred)</code></p>
+<p><strong>PatchTST</strong>（FAIL，zoo 配置）
+- 链路：<code>(B,L,C)</code> → <code>instance_norm</code> 组件（产出 <code>means/stdev</code>）<code>(B,L,C)→(B,L,C)</code> → <code>channel_independence</code> 组件 <code>(B,L,C)→(B*C,L)</code> → <code>patch_embedding</code> 组件 <code>(B*C,L)→(B*C,Np,d)</code> → <code>transformer_encoder</code> 组件 <code>(B*C,Np,d)→(B*C,Np,d)</code> → [encoder_output_reshape · permute，✗ 维序错] → <code>flatten_head</code> 组件 <code>(B*C,Np,d)→(B*C,H)</code>（✗ 展平维序错）→ <code>reverse_channel</code> 组件 <code>(B*C,H)→(B,H,C)</code> → <code>denorm</code> 组件（读 <code>means/stdev</code>）<code>(B,H,C)→(B,H,C)</code>
+- 原模型：<code>instance_norm</code> → 通道折叠 → <code>patch_embedding</code> → <code>TransformerEncoder</code> → <code>permute</code> 换维序 + <code>FlattenHead</code> 展平 → 反折叠 → <code>denorm</code></p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th>走到哪一步</th>
+<th style="text-align: right;">形状检查 过/败/跳</th>
+<th style="text-align: right;">代码版本</th>
+<th style="text-align: right;">maxΔ</th>
+<th>结果</th>
+<th>直接原因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linear</td>
+<td>验证完成</td>
+<td style="text-align: right;">1/0/0</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0.0</td>
+<td><strong>PASS</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>MLP</td>
+<td>验证完成</td>
+<td style="text-align: right;">3/0/0</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">0.0</td>
+<td><strong>PASS</strong></td>
+<td>上轮漏写通道折叠段，本轮按声明形状检查 + 修复闭环补齐</td>
+</tr>
+<tr>
+<td>NLinear</td>
+<td>验证完成</td>
+<td style="text-align: right;">2/0/1</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">0.0</td>
+<td><strong>PASS</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>TCN</td>
+<td>验证完成</td>
+<td style="text-align: right;">3/0/0</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0.0</td>
+<td><strong>PASS</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>iTransformer</td>
+<td>验证完成</td>
+<td style="text-align: right;">4/0/0</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0.0</td>
+<td><strong>PASS</strong></td>
+<td>上轮分段表改写了组件声明输入形状，本轮逐字复制</td>
+</tr>
+<tr>
+<td>TSMixer</td>
+<td>验证完成</td>
+<td style="text-align: right;">3/0/0</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0.0</td>
+<td><strong>PASS</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>DLinear</td>
+<td>装配分段表</td>
+<td style="text-align: right;">3/0/1</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">—</td>
+<td>FAIL</td>
+<td>并行两路 + 相加无法用线性链表达；重试 5 轮仍卡在形状衔接断裂 + 未声明 <code>consumes</code></td>
+</tr>
+<tr>
+<td>GRU</td>
+<td>装配后前向</td>
+<td style="text-align: right;">4/0/0</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">—</td>
+<td>FAIL</td>
+<td><code>last_timestep</code> 用 <code>reshape [B*C,-1]</code> 替代索引切片取最后时刻，展平成 3072 维</td>
+</tr>
+<tr>
+<td>Transformer</td>
+<td>装配后前向</td>
+<td style="text-align: right;">4/0/0</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">—</td>
+<td>FAIL</td>
+<td>同一根因：<code>reshape [B,-1]</code>，<code>4x3072</code> 与 <code>32x168</code> 无法相乘</td>
+</tr>
+<tr>
+<td>PatchTST（zoo 配置）</td>
+<td>验证完成</td>
+<td style="text-align: right;">6/0/1</td>
+<td style="text-align: right;">15</td>
+<td style="text-align: right;">2.47</td>
+<td>FAIL</td>
+<td><code>flatten_head</code> 展平维序 <code>Np·d</code> vs 原模型 <code>d·Np</code>，权重按转置读取</td>
+</tr>
+</tbody>
+</table>
+<p><strong>失败原因逐条拆解（4 个）</strong>：</p>
+<p>下面每个失败点都配了两样东西：① 组件结构图（拆出来的组件怎么连）；② 源码对比（原始模型的 forward，对照 LLM 拆解产出的代码）。先说明「阶段二」是哪个环节——整个拆解分三步：<strong>阶段一</strong>由 LLM 提组件清单；<strong>阶段二</strong>由 LLM 写出每个组件的代码 + 装配分段表（每个段声明形状约束，纯形状变换段还要写变换操作）；<strong>阶段三</strong>由装配器把组件按分段表串起来跑数值验证。下面「源码对比」里，"原始模型的 forward"是<strong>被拆解的目标</strong>（不经过 LLM），"阶段二产出"才是 LLM 写出来的东西，出错都在这里。</p>
+<p><strong>1. DLinear —— 拆解方案本身不可装配（并行分支）</strong>：DLinear 的算法是「一分为二、再合二为一」——序列分解成趋势、季节两路，各自过一个线性层，最后相加。但装配分段表只支持组件排成一条首尾相接的线性链（每个组件一个输入、一个输出），无法表达「分叉再汇合」。agent 重试 5 轮，要么两路的形状对不上（形状衔接断裂），要么漏写状态声明（<code>consumes</code>），始终装配失败。</p>
+<pre><code class="language-mermaid">flowchart TD
+    A[&quot;series_decomposition 组件&lt;br/&gt;(B,L,C)→(B,L,C)&lt;br/&gt;产出趋势 + 季节&quot;] --&gt; B[&quot;trend_linear_head 组件&lt;br/&gt;(B*C,L)→(B*C,H)&quot;]
+    A --&gt; C[&quot;seasonal_linear_head 组件&lt;br/&gt;(B*C,L)→(B*C,H)&quot;]
+    B --&gt; D[&quot;dual_branch_sum 组件 ✗&lt;br/&gt;(B*C,H)→(B*C,H)&lt;br/&gt;需同时吃两路输出&quot;]
+    C --&gt; D
+    style D fill:#fdecea,stroke:#d93025,stroke-width:2px
+</code></pre>
+<p>源码对比——上半段是<strong>原始模型的 forward</strong>（拆解要复刻的目标，不经 LLM）；下半段是 <strong>LLM 在阶段二写出的组件代码</strong> <code>dual_branch_sum.py</code>。原模型把「两路相加」写在同一个 forward 里，拆解后只能把相加拆成独立组件，靠 <code>self.trend_pred</code> / <code>self.seasonal_pred</code> 两个实例属性接收上游两路输出：</p>
+<pre><code class="language-python"># ── 原始模型的 forward（被拆解的目标）──────────────────────────
+seasonal, trend = self.decompsition(x)          # 一次调用，同时产出两路 (B,L,C)
+trend_out   = self.linear_trend(trend.permute(0,2,1))     # 分支 A
+seasonal_out = self.linear_seasonal(seasonal.permute(0,2,1))  # 分支 B
+out = trend_out + seasonal_out                  # 直接相加，两路张量就在手边
+
+# ── 阶段二产出 · LLM 写的组件代码 dual_branch_sum.py ──────────
+def forward(self, x):
+    trend    = self.trend_pred        # 靠装配器预先注入的属性，❌ 不是正常数据流
+    seasonal = self.seasonal_pred     # 同样靠注入
+    if trend is None or seasonal is None:
+        raise RuntimeError(...)       # ❌ 没注入就报错，暴露「两路输入」无处安放
+    return trend + seasonal
+</code></pre>
+<p>问题本质：原模型的相加是「同一函数内、两个局部变量直接相加」；拆成组件后，一个组件<strong>只有一个输入 <code>x</code></strong>，另一路 <code>seasonal</code> 塞不进去，只能退化成实例属性注入，于是装配器既表达不了「一次调用产出两路」，也表达不了「一个组件吃两路输入」。</p>
+<p><strong>2. GRU —— 用 reshape 替代索引切片取最后时刻</strong>：正确做法是用索引切片 <code>out[:, -1, :]</code> 取最后一步，得到 <code>(B*C, hidden)</code>；LLM 却写成 <code>reshape [B*C, -1]</code>，把 <code>(B*C, L, hidden)</code> 整个展平成 <code>(B*C, L*hidden)</code> = 3072 维，相当于把 96 个时间步全部并入特征维，而不是只取最后一步。形状检查没抓到它，是因为这条检查只核对用字母（B/L/C 这些）标注的形状，一碰到 <code>-1</code> 这种写死的数字就直接跳过、不做判定（数字维可能是 squeeze 或合并掉的部分，符号上无法分辨，为避免误伤就放过），恰好漏掉了这个偏差。</p>
+<pre><code class="language-mermaid">flowchart TD
+    A[&quot;channel_independence 组件&lt;br/&gt;(B,L,C)→(B*C,L)&quot;] --&gt; B[&quot;unsqueeze_last_dim 形状变换段&lt;br/&gt;(B*C,L)→(B*C,L,1)&quot;]
+    B --&gt; C[&quot;gru_encoder 组件&lt;br/&gt;(B*C,L,1)→(B*C,L,32)&quot;]
+    C --&gt; D[&quot;last_timestep 形状变换段 ✗&lt;br/&gt;应输出 (B*C,32)&lt;br/&gt;实际 reshape[B*C,-1] 得到 (B*C,3072)&quot;]
+    D --&gt; E[&quot;linear_head 组件&lt;br/&gt;(B*C,32)→(B*C,H) 接不上&quot;]
+    E --&gt; F[&quot;channel_restore 组件&lt;br/&gt;(B*C,H)→(B,H,C)&quot;]
+    style D fill:#fdecea,stroke:#d93025,stroke-width:2px
+    style E fill:#fdecea,stroke:#d93025,stroke-width:2px
+</code></pre>
+<p>源码对比——上半段是<strong>原始模型的 forward</strong>，下半段是 <strong>LLM 在阶段二写出的装配分段表</strong>里 <code>last_timestep</code> 这个段（纯形状变换段，只声明形状约束和变换操作，不写组件代码）。关键差异就在「取最后一步」这一行：原模型用<strong>索引切片</strong>，分段表里写成了 <strong>reshape</strong>：</p>
+<pre><code class="language-python"># ── 原始模型的 forward（被拆解的目标）──────────────────────────
+out, _ = self.gru(h)            # (B*C, L, hidden)
+last = out[:, -1, :]            # ✅ 索引切片：只取最后一个时间步 → (B*C, hidden)
+y = self.head(last)             # (B*C, H)
+
+# ── 阶段二产出 · LLM 写的装配分段表（last_timestep 段）─────────
+# 形状约束声明 (B*C,L,32) -&gt; (B*C,32)，但实际操作写的是：
+{ &quot;op&quot;: &quot;reshape&quot;, &quot;shape&quot;: [&quot;B*C&quot;, -1] }   # ❌ 把 L×32 全展平 → (B*C, 3072)
+</code></pre>
+<p>切片 <code>out[:, -1, :]</code> 只保留最后一行（32 维）；<code>reshape [B*C, -1]</code> 却把 <code>L×32 = 96×32 = 3072</code> 个元素全部摊成一行。<code>-1</code> 是写死的数字，形状检查看到数字维就直接跳过，所以这一步的"应输出 32 维"和"实际 3072 维"的落差直到端到端才爆出来。</p>
+<p><strong>3. Transformer —— 与 GRU 同一根因</strong>：head 期望的输入是「最后时刻」的 <code>(B, d)</code> 向量；LLM 却用 <code>reshape [B, -1]</code> 把整个序列 <code>(B, L, d)</code> 展平成 <code>(B, L*d)</code>，导致 head 收到的向量维度从 <code>d</code> 变成 <code>L*d</code>，与权重维度不匹配，装配后前向即报矩阵相乘维度错误。</p>
+<pre><code class="language-mermaid">flowchart TD
+    A[&quot;input_projection 组件&lt;br/&gt;(B,L,C)→(B,L,d)&quot;] --&gt; B[&quot;positional_encoding 组件&lt;br/&gt;(B,L,d)→(B,L,d)&quot;]
+    B --&gt; C[&quot;transformer_encoder 组件&lt;br/&gt;(B,L,d)→(B,L,d)&quot;]
+    C --&gt; D[&quot;last_timestep 形状变换段 ✗&lt;br/&gt;应输出 (B,d)&lt;br/&gt;实际 reshape[B,-1] 得到 (B,L*d)&quot;]
+    D --&gt; E[&quot;prediction_head 组件&lt;br/&gt;(B,d)→(B,H,C) 接不上&quot;]
+    style D fill:#fdecea,stroke:#d93025,stroke-width:2px
+    style E fill:#fdecea,stroke:#d93025,stroke-width:2px
+</code></pre>
+<p>源码对比——上半段是<strong>原始模型的 forward</strong>，下半段是 <strong>LLM 在阶段二写出的装配分段表</strong>里 <code>last_timestep</code> 段。与 GRU 同一处：原模型 head 前面是<strong>索引切片</strong>，分段表里写成了 <strong>reshape</strong>：</p>
+<pre><code class="language-python"># ── 原始模型的 forward（被拆解的目标）──────────────────────────
+h = self.encoder(h)                     # (B, L, d)
+y = self.head(h[:, -1, :])              # ✅ 索引切片取最后一步 → (B, d) → (B, H*C)
+
+# ── 阶段二产出 · LLM 写的装配分段表（last_timestep 段）─────────
+# 形状约束声明 (B,L,d) -&gt; (B,d)，但实际操作写的是：
+{ &quot;op&quot;: &quot;reshape&quot;, &quot;shape&quot;: [&quot;B&quot;, &quot;-1&quot;] }   # ❌ 全展平 → (B, L*d)
+</code></pre>
+<p><code>head</code> 期望 <code>(B, d)</code>，reshape 却给出 <code>(B, L*d)</code>，维度从 <code>d</code> 变成 <code>L*d</code>，<code>prediction_head</code> 的 <code>nn.Linear(d, H*C)</code> 与输入最后一维对不上，前向直接报矩阵相乘维度错误。</p>
+<p><strong>4. PatchTST —— 展平维序反了</strong>：原模型的 head 接收 <code>(B*C, d, Np)</code>，<code>nn.Flatten(start_dim=-2)</code> 按 <code>d·Np</code> 序展平；LLM 写成了 <code>(B*C, Np, d)</code>，按 <code>Np·d</code> 序展平。两种展平结果的形状都是 <code>(B*C, d*Np)</code>（所以形状检查无法发现），但元素的排列顺序不同，线性层权重实际被按「转置」的顺序应用，端到端 maxΔ=2.47。</p>
+<pre><code class="language-mermaid">flowchart TD
+    A[&quot;instance_norm 组件&lt;br/&gt;(B,L,C)→(B,L,C) · provides means,stdev&quot;] --&gt; B[&quot;channel_independence 组件&lt;br/&gt;(B,L,C)→(B*C,L)&quot;]
+    B --&gt; C[&quot;patch_embedding 组件&lt;br/&gt;(B*C,L)→(B*C,Np,d)&quot;]
+    C --&gt; D[&quot;transformer_encoder 组件&lt;br/&gt;(B*C,Np,d)→(B*C,Np,d)&quot;]
+    D --&gt; E[&quot;encoder_output_reshape 形状变换段 ✗&lt;br/&gt;形状没变 (B*C,Np,d)→(B*C,Np,d)&lt;br/&gt;但 permute 把 d·Np 序换成 Np·d&quot;]
+    E --&gt; F[&quot;flatten_head 组件 ✗&lt;br/&gt;(B*C,Np,d)→(B*C,H)&lt;br/&gt;按 Np·d 序展平（应 d·Np）&quot;]
+    F --&gt; G[&quot;reverse_channel 组件&lt;br/&gt;(B*C,H)→(B,H,C)&quot;]
+    G --&gt; H[&quot;denorm 组件&lt;br/&gt;(B,H,C)→(B,H,C) · consumes means,stdev&quot;]
+    style E fill:#fdecea,stroke:#d93025,stroke-width:2px
+    style F fill:#fdecea,stroke:#d93025,stroke-width:2px
+</code></pre>
+<p>源码对比——上半段是<strong>原始模型的 forward</strong>，下半段是 <strong>LLM 在阶段二写出的装配分段表</strong>里 <code>encoder_output_reshape</code> 这个纯形状变换段。原模型在编码器之后先 <code>permute</code> 把维序排成 <code>d × Np</code> 再交给 head 展平，拆解后把这个 <code>permute</code> 抽成了独立段，但排出来的维序和 head 的输入约定反了：</p>
+<pre><code class="language-python"># ── 原始模型的 forward（被拆解的目标）──────────────────────────
+enc_out = self.encoder(enc_out)                 # (bs, nvars, Np, d)
+enc_out = enc_out.permute(0, 1, 3, 2)           # ✅ 换成 (bs, nvars, d, Np)
+dec_out = self.head(enc_out)                    # FlattenHead 接收 (…, d, Np)
+
+# FlattenHead.forward：x.flatten(start_dim=-2) 按 d·Np 序展平
+# ── 阶段二产出 · LLM 写的装配分段表（encoder_output_reshape 段）──
+# 该形状变换段声明的形状约束是 (B*C,Np,d) -&gt; (B*C,Np,d)（形状没变），
+# 实际操作却排了三个步骤：
+{ &quot;op&quot;: &quot;permute&quot;, &quot;dims&quot;: [0,2,1] },            # ❌ 第 1 步：转成 (…, Np, d)
+{ &quot;op&quot;: &quot;reshape&quot;, &quot;shape&quot;: [&quot;B*C&quot;,&quot;d&quot;,&quot;Np&quot;] },
+{ &quot;op&quot;: &quot;permute&quot;, &quot;dims&quot;: [0,2,1] }             # ❌ 第 3 步：又转回 (…, Np, d)
+# 后面 flatten_head 组件收到的仍是 (B*C, Np, d)，按 Np·d 序展平
+</code></pre>
+<p>原模型展平顺序是 <code>d_model 在前、patch_num 在后</code>（<code>d·Np</code> 序）；拆解后 head 收到的是 <code>Np 在前、d 在后</code>，<code>nn.Linear(d*Np, H)</code> 的权重虽然形状相同，但每个权重元素对上的特征列顺序不同，等于权重被按「转置」的顺序读取。形状检查只看维度数量（都是 <code>d*Np</code>）看不到排列顺序，所以漏掉了。</p>
+<p>形状检查合计 <strong>33 过 / 0 败 / 3 跳过</strong>；跳过的 3 个是 <code>denorm</code> / <code>dual_branch_sum</code> 这类 forward 读了外部状态槽的组件（本检查不构造状态，交由 <code>provides/consumes</code> 与 <code>fwm_state_declared</code> 检查）。</p>
+<p>成本明细（真实 DeepSeek，前缀缓存生效）：</p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">调用</th>
+<th style="text-align: right;">input</th>
+<th style="text-align: right;">output</th>
+<th style="text-align: right;">缓存命中</th>
+<th style="text-align: right;">耗时</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linear</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">3,968</td>
+<td style="text-align: right;">659</td>
+<td style="text-align: right;">512</td>
+<td style="text-align: right;">3.9s</td>
+</tr>
+<tr>
+<td>TCN</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">10,479</td>
+<td style="text-align: right;">2,082</td>
+<td style="text-align: right;">3,968</td>
+<td style="text-align: right;">32.0s</td>
+</tr>
+<tr>
+<td>TSMixer</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">11,004</td>
+<td style="text-align: right;">1,960</td>
+<td style="text-align: right;">4,608</td>
+<td style="text-align: right;">37.0s</td>
+</tr>
+<tr>
+<td>NLinear</td>
+<td style="text-align: right;">17</td>
+<td style="text-align: right;">16,568</td>
+<td style="text-align: right;">4,465</td>
+<td style="text-align: right;">7,040</td>
+<td style="text-align: right;">19.6s</td>
+</tr>
+<tr>
+<td>GRU</td>
+<td style="text-align: right;">21</td>
+<td style="text-align: right;">17,710</td>
+<td style="text-align: right;">4,051</td>
+<td style="text-align: right;">9,088</td>
+<td style="text-align: right;">16.3s</td>
+</tr>
+<tr>
+<td>MLP</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">7,525</td>
+<td style="text-align: right;">1,672</td>
+<td style="text-align: right;">1,920</td>
+<td style="text-align: right;">8.0s</td>
+</tr>
+<tr>
+<td>Transformer</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">15,340</td>
+<td style="text-align: right;">2,807</td>
+<td style="text-align: right;">9,212</td>
+<td style="text-align: right;">21.5s</td>
+</tr>
+<tr>
+<td>iTransformer</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">11,602</td>
+<td style="text-align: right;">3,259</td>
+<td style="text-align: right;">5,120</td>
+<td style="text-align: right;">13.0s</td>
+</tr>
+<tr>
+<td>DLinear</td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">26,427</td>
+<td style="text-align: right;">6,085</td>
+<td style="text-align: right;">15,360</td>
+<td style="text-align: right;">22.5s</td>
+</tr>
+<tr>
+<td>PatchTST</td>
+<td style="text-align: right;">33</td>
+<td style="text-align: right;">295,664</td>
+<td style="text-align: right;">17,098</td>
+<td style="text-align: right;">270,208</td>
+<td style="text-align: right;">49.4s</td>
+</tr>
+<tr>
+<td><strong>合计</strong></td>
+<td style="text-align: right;"><strong>165</strong></td>
+<td style="text-align: right;"><strong>416,287</strong></td>
+<td style="text-align: right;"><strong>44,138</strong></td>
+<td style="text-align: right;"><strong>327,036（78.6%）</strong></td>
+<td style="text-align: right;"><strong>223.2s</strong></td>
+</tr>
+</tbody>
+</table>
+<h2 id="4-4">4. 失败模式分类（本轮 4 个）</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>失败模式</th>
+<th>涉及模型</th>
+<th>性质</th>
+<th>形状检查能否抓</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>并行分支 + 相加无法用线性链表达</td>
+<td>DLinear</td>
+<td>拆解方案本身不可装配</td>
+<td>组件形状全对，抓不到；卡在 11 项分段表检查</td>
+</tr>
+<tr>
+<td>2</td>
+<td>纯形状变换段用 <code>reshape [B,-1]</code> 替代索引切片取最后时刻</td>
+<td>GRU / Transformer</td>
+<td>该段写了超范围的操作；<code>-1</code> 让检查跳过</td>
+<td>抓不到（组件各自形状都对）</td>
+</tr>
+<tr>
+<td>3</td>
+<td>展平维序导致权重按转置读取</td>
+<td>PatchTST</td>
+<td>形状对、数值错</td>
+<td>抓不到（<code>(B*C,Np,d)-&gt;(B*C,H)</code> 形状完全一致）</td>
+</tr>
+<tr>
+<td>4</td>
+<td>同一 prompt 重复运行结果不一致</td>
+<td>多模型</td>
+<td>LLM 解码的非确定性</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>第 2 类的来龙去脉，分三步看：</p>
+<p><strong>① 有一项检查专门核对 reshape</strong>。框架里的 <code>fwm_glue_shape</code> 检查，负责核对分段表里「纯形状变换段」写的 reshape 有没有把维度搞乱：它把段声明的输入形状，一步步推到输出形状，看对不对得上。</p>
+<p><strong>② 但它定了一条保守规则：碰到 <code>-1</code> 就跳过</strong>。只要 reshape 里出现 <code>-1</code>（或任何写死的数字，如 1 / 7），这项检查就直接跳过、不核对。原因是 <code>-1</code> 这个写法既可能表示"压缩掉大小为 1 的维度"（squeeze），也可能表示"把剩下的维度合并到一起"，光看符号无法确定它到底在做什么；而无论怎么 reshape，元素总数都不会变（由 torch 保证），所以干脆一律放过，避免误伤合法的 <code>-1</code> 用法。</p>
+<p><strong>③ 代价：GRU / Transformer 的错误恰好从这里漏网</strong>。它们拆出来的 <code>last_timestep</code> 段，声明要做的是「取最后一步」——把 <code>(B*C, L, 32)</code> 缩成 <code>(B*C, 32)</code>。但 LLM 写成了 <code>reshape [B*C, -1]</code>，实际产出的是 <code>(B*C, L*32)</code>（把 L 个时间步全并进了特征维）。因为含 <code>-1</code>，检查直接跳过，于是「声明要 32 维、实际给了 L*32 维」这个偏差没被发现，直到端到端跑起来才爆掉。</p>
+<p>第 3 类再次印证：<strong>静态检查 + 形状检查全过 ≠ 拆解正确</strong>，只有端到端数值能发现权重被按转置顺序读取。</p>
+<p>重复运行结果不一致的例子（<code>zoo10-gate-v2</code> 与 <code>zoo10-final</code> 两次独立 run 的对比存档）：GRU 从 PASS 0.0 变为 FAIL、MLP 组件数 2→3、PatchTST 从装配期崩溃变为数值 2.47。同一 prompt、同一框架下多次运行，产出并不一致，因此<strong>单次 PASS/FAIL 只是一次解码采样的结果，不能作为该模型「可拆解」的稳定结论</strong>。</p>
+<h2 id="5">5. 本轮对框架的改动</h2>
+<table>
+<thead>
+<tr>
+<th>改动</th>
+<th>作用</th>
+<th>证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>新增 <code>framework/shape_probe.py</code></td>
+<td>按声明输入形状造一个示例输入张量，实例化跑一遍 <code>forward</code>，比输出形状 + 有限性；识别「需要外部状态」的槽并跳过</td>
+<td>离线单测：<code>WrongUnpack</code> / <code>WrongOut</code> / <code>TwoArgs</code> 三类错误全部抓到；10 模型参考组件 0 误伤</td>
+</tr>
+<tr>
+<td>形状检查接入修复闭环</td>
+<td>确定性检查失败详情一并喂回 <code>repair()</code>（原先只喂 LLM 语义评审的问题，形状检查失败等于让模型盲改）</td>
+<td>离线单测：v1 <code>(4,7)</code> ≠ <code>(4,24,7)</code> → 自动生成 v2，事件流记录了每一轮的失败原因</td>
+</tr>
+<tr>
+<td>修复无进展提前退出</td>
+<td>修一轮代码指纹没变就停，白烧 50KB 请求</td>
+<td><code>component.repair_stalled</code> 事件</td>
+</tr>
+<tr>
+<td>新增 <code>framework/runlog.py</code></td>
+<td>每次 run 一份目录：事件流 + 每版代码 + 每次 LLM 往返 + 每轮分段表尝试</td>
+<td>见 §6</td>
+</tr>
+<tr>
+<td>新增 <code>zoo/compare_runs.py</code></td>
+<td>单 run 内 v1→vN 代码演进 / 两次 run 逐模型逐组件 diff + 过程指标表</td>
+<td>见 §6</td>
+</tr>
+<tr>
+<td><code>fwm_state_declared</code>（第 11 项）</td>
+<td>按声明形状检查探测到组件需要外部状态时，分段表必须显式写 <code>consumes</code></td>
+<td>DLinear 的 <code>dual_branch_sum</code> 缺 <code>trend_pred/seasonal_pred</code> 被拦下</td>
+</tr>
+<tr>
+<td><code>fwm_glue_shape</code> 放宽 <code>-1</code></td>
+<td>含 <code>-1</code>/数字维的 reshape 跳过核对（避免误伤），但也带来了第 2 类缺口</td>
+<td>GRU / Transformer</td>
+</tr>
+<tr>
+<td>分段表 prompt 规则 9 / 10</td>
+<td>折叠维回到输出布局要两步、状态槽必须 provides/consumes、组件段的形状约束声明逐字复制</td>
+<td>iTransformer 本轮 PASS</td>
+</tr>
+<tr>
+<td>两个入口都接入</td>
+<td><code>zoo/run_llm.py</code> 与 <code>decompositions/patchtst/decompose_llm.py</code> 共用同一套按声明形状检查与记录器</td>
+<td><code>patchtst-gate</code> run</td>
+</tr>
+</tbody>
+</table>
+<p>确定性检查项：7 → 10 → <strong>11 项</strong>（槽位 / 组件引用 / 纯形状变换段无组件 / 纯形状变换段只做形状变换 / 形状变换段形状推演 / 覆盖 / 段间衔接 / 首末边界 / 组件形状与提案一致 / 跨段状态闭合 / 状态声明完整性）。<code>--mock</code> 全链路 11/11 通过。</p>
+<h2 id="6">6. 全过程记录与代码对比（本轮新增能力）</h2>
+<p>每个 run 的目录布局（<code>zoo/runs/zoo10-final/</code>）：</p>
+<pre><code>zoo10-final/
+  manifest.json              环境、模型清单、起止时间、汇总
+  events.jsonl                439 条事件（追加写，崩溃也不丢前面的）
+  &lt;model&gt;/
+    proposal.json             阶段一产出（组件 + 张量形状约束 + weight_keys）
+    components/&lt;组件&gt;/v1.py   第 1 版代码（原样，未格式化）
+    components/&lt;组件&gt;/v1.meta.json   版本来源：attempt、触发原因、weight_map
+    final/&lt;组件&gt;.py          本次生效的最终代码快照（36 个文件）
+    fwm/attempt_1.json        分段表每次尝试的原始回复 + 本轮喂回的失败详情
+    fwm/final.json            收敛后的分段表
+    llm/0001.out.txt          每次 LLM 回复（prompt 默认只记哈希+长度，--save-prompts 可逐字存）
+    verify.json / report.json 端到端数值结果与该模型最终记录
+</code></pre>
+<p>本轮实际落盘：</p>
+<ul>
+<li><code>zoo10-final</code>：10 模型 / <strong>62 版组件代码</strong> / 439 事件 / 165 次 LLM 回执 / 20 次分段表尝试；</li>
+<li><code>reports/runs/patchtst-gate</code>：原生实验 1 组 / <strong>17 版代码</strong> / 102 事件 / 38 次回执 / 2 次分段表尝试；</li>
+<li>本次生效代码另存 <code>&lt;run&gt;/&lt;model&gt;/final/</code>（zoo10-final 36 个文件、patchtst-gate 7 个），可直接打开或批量 diff。<strong>注意</strong> <code>zoo/generated/&lt;model&gt;/</code> 与 <code>generated_components/exp/</code> 是覆盖式缓存，历次运行会残留旧组件文件（例如 <code>generated/dlinear/</code> 里有 7 个历史组件），代码对比请以 run 目录里的 <code>final/</code> 与 <code>vN.py</code> 为准。</li>
+</ul>
+<p>对比工具已生成两份可直接查看的存档：</p>
+<table>
+<thead>
+<tr>
+<th>文件</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>reports/run_zoo10_final_versions.md</code>（897 行）</td>
+<td>本轮 10 模型每个组件 v1→vN 的修复演进 + unified diff</td>
+</tr>
+<tr>
+<td><code>reports/run_diff_gate_vs_final.md</code>（680 行）</td>
+<td><code>zoo10-gate-v2</code> vs <code>zoo10-final</code>：过程指标对比表 + 逐组件最终代码 diff</td>
+</tr>
+</tbody>
+</table>
+<p>复现 / 常用命令：</p>
+<pre><code class="language-bash">python -m zoo.compare_runs --list
+python -m zoo.compare_runs --run zoo10-final --model patchtst --versions
+python -m zoo.compare_runs --a zoo10-gate-v2 --b zoo10-final --model gru
+python -m zoo.compare_runs --root reports/runs --run patchtst-gate --versions
+</code></pre>
+<h2 id="7">7. 局限与下一步</h2>
+<ol>
+<li><strong>纯形状变换段的 <code>-1</code> reshape 逃过推演</strong>（本轮新发现）：GRU / Transformer 用 <code>reshape [B,-1]</code> 替代索引切片取最后时刻。要么允许 <code>select</code> 类纯索引算子并做实数推演，要么把「取最后时刻」的切片并入 head 组件内部（由 head 在 forward 里自己做切片，参考拆解就是这么做的）。</li>
+<li><strong>组件级数值验证的「适配」用 reshape 掩盖了维序错误</strong>：逐组件验证时，要把原模型内部的 4 维数据 <code>(B, C, d, Np)</code> 喂进拆解组件的 3 维输入 <code>(B*C, Np, d)</code>，中间需要一次"降维适配"。这个适配用了 <code>reshape</code>，而 reshape 只重新切块、不改变内存里元素的排列——恰好把原模型（经 <code>permute</code> 后）和拆解组件两边在内存里的元素顺序临时对齐了，于是验证时数值碰巧一致，<code>flatten_head</code> 被误报 PASS。但 reshape 掩盖不了 <code>nn.Linear</code> 权重列对应错位的真相，端到端一跑仍差 2.79。需要把这个适配从 <code>reshape</code> 改成 <code>permute</code>（显式转置），组件级数值验证才能作为维序类错误的可靠判据。</li>
+<li><strong>分支装配</strong>：DLinear 这类「两路预测再相加」需要分段表显式支持 fork/join；目前只能靠状态总线在线性链里模拟，agent 很难收敛。</li>
+<li><strong>稳定性</strong>：同一 prompt 重复运行结果不一致的问题已在 §4 记录。应跑多 seed × 多次采样取通过率，本轮 10 个模型各运行 1 次，结论只能视为一次采样的通过率。</li>
+<li><strong>未覆盖</strong>：Autoformer / Informer / FEDformer / TimesNet 等含分解-融合或多尺度结构的模型没纳入，拆解难度显著高于本批 10 个。</li>
+</ol>
+<h2 id="_1">附：复现命令</h2>
+<pre><code class="language-bash">cd D:/tscomp_decomposit
+
+# 参考拆解：10 个模型数值等价
+python -m zoo.runner
+
+# LLM 拆解：单个 / 全部（默认自动建 run 目录；--run-id 指定名字）
+python -m zoo.run_llm --models dlinear
+python -m zoo.run_llm --all --workers 4 --run-id my-run
+python -m zoo.run_llm --all --save-prompts      # 连 prompt 也逐字存
+
+# 汇总表 / 代码对比
+python -m zoo.make_summary
+python -m zoo.compare_runs --list
+python -m zoo.compare_runs --run zoo10-final --versions
+
+# 离线自测（不调 API）
+python decompose_llm.py --group exp --mock --run-id smoke
+</code></pre>
+<script>mermaid.initialize({ startOnLoad: true, theme: "default" });</script>
+</body>
+</html>

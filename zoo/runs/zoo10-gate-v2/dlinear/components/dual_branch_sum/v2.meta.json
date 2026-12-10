@@ -1,0 +1,14 @@
+{
+  "component": "dual_branch_sum",
+  "slot": "attention_fusion",
+  "contract": "(B*C,H)->(B*C,H)",
+  "reason": "修复",
+  "weight_map": {},
+  "triggered_by": [
+    "forward 直接使用 self.trend_pred / self.seasonal_pred 作为张量，但这两个属性在 __init__ 中被初始化为 None，且未注册为 buffer/parameter；若装配器未在 forward 前注入张量，则退化为 x+x，机制不明确且存在隐式依赖",
+    "缺少对 trend_pred 与 seasonal_pred 形状一致性的校验，无法保证输出形状严格为 (B*C,H)",
+    "输入 x 在正常路径下未被使用（仅作为 fallback），与声明的 (B*C,H)->(B*C,H) 接口语义不一致，输入输出形状约束未被真正验证",
+    "无 state_dict key 对齐问题（无参数），但属性注入方式未通过 register_buffer 或明确接口约定，装配器契约不清晰"
+  ],
+  "version": 2
+}

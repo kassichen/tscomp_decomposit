@@ -1,0 +1,56 @@
+{
+  "attempt": 1,
+  "temperature": null,
+  "fed_back": null,
+  "response": {
+    "mappings": [
+      {
+        "segment": "input_permute",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B,L,C)->(B,C,L)",
+        "op": [
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          }
+        ]
+      },
+      {
+        "segment": "linear_forecast_head",
+        "slot": "output_head",
+        "component": "linear_forecast_head",
+        "contract": "(B*C,L)->(B*C,H)",
+        "op": null
+      },
+      {
+        "segment": "output_reshape_permute",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B*C,H)->(B,H,C)",
+        "op": [
+          {
+            "op": "reshape",
+            "shape": [
+              "B",
+              "C",
+              "H"
+            ]
+          },
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

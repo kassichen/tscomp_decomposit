@@ -1,0 +1,151 @@
+{
+  "kind": "zoo_llm",
+  "models": [
+    "dlinear",
+    "gru",
+    "itransformer",
+    "linear",
+    "mlp",
+    "nlinear",
+    "patchtst",
+    "tcn",
+    "transformer",
+    "tsmixer"
+  ],
+  "workers": 4,
+  "prompt_layout": "cached",
+  "shape_gate": true,
+  "llm": {
+    "provider": null,
+    "model": null,
+    "base_url": null,
+    "api_key": "(from config)"
+  },
+  "run_id": "zoo10-final",
+  "started": "2026-12-09T23:58:27",
+  "results": [
+    {
+      "model": "DLinear",
+      "stage": "forward_mappings",
+      "pass": false,
+      "max_abs_diff": null,
+      "seconds": 22.5,
+      "error": "RuntimeError: forwardMappings 生成失败: ['形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"trend_linear_head((\\'B*C\\', \\'H\\')) -> seasonal_linear_head((\\'B*C\\', \\'L\\'))\"]', '组件需要外部状态但分段表没声明: [\"dual_branch_sum(dual_branch_sum) 缺 consumes [\\'trend_pred\\', \\'seasonal_pred\\']\"]']"
+    },
+    {
+      "model": "GRU",
+      "stage": "verify",
+      "pass": false,
+      "max_abs_diff": null,
+      "seconds": 16.3,
+      "error": "AssertionError: linear_head 输入最后一维应为 32，实际 3072"
+    },
+    {
+      "model": "iTransformer",
+      "stage": "done",
+      "pass": true,
+      "max_abs_diff": 0.0,
+      "seconds": 13.0,
+      "error": ""
+    },
+    {
+      "model": "Linear",
+      "stage": "done",
+      "pass": true,
+      "max_abs_diff": 0.0,
+      "seconds": 3.9,
+      "error": ""
+    },
+    {
+      "model": "MLP",
+      "stage": "done",
+      "pass": true,
+      "max_abs_diff": 0.0,
+      "seconds": 8.0,
+      "error": ""
+    },
+    {
+      "model": "NLinear",
+      "stage": "done",
+      "pass": true,
+      "max_abs_diff": 0.0,
+      "seconds": 19.6,
+      "error": ""
+    },
+    {
+      "model": "PatchTST",
+      "stage": "done",
+      "pass": false,
+      "max_abs_diff": 2.4675283432006836,
+      "seconds": 49.4,
+      "error": ""
+    },
+    {
+      "model": "TCN",
+      "stage": "done",
+      "pass": true,
+      "max_abs_diff": 0.0,
+      "seconds": 32.0,
+      "error": ""
+    },
+    {
+      "model": "Transformer",
+      "stage": "verify",
+      "pass": false,
+      "max_abs_diff": null,
+      "seconds": 21.5,
+      "error": "RuntimeError: addmm: mat1 and mat2 shapes cannot be multiplied (4x3072 and 32x168)"
+    },
+    {
+      "model": "TSMixer",
+      "stage": "done",
+      "pass": true,
+      "max_abs_diff": 0.0,
+      "seconds": 37.0,
+      "error": ""
+    }
+  ],
+  "prompt_tokens": 416287,
+  "completion_tokens": 44138,
+  "finished": "2026-12-10T00:02:10",
+  "events": 605,
+  "versions": {
+    "dlinear/dual_branch_sum": 4,
+    "dlinear/seasonal_linear_head": 1,
+    "dlinear/series_decomposition": 2,
+    "dlinear/trend_linear_head": 1,
+    "gru/channel_independence": 1,
+    "gru/channel_restore": 1,
+    "gru/gru_encoder": 4,
+    "gru/linear_head": 2,
+    "itransformer/inverted_transformer_encoder": 2,
+    "itransformer/per_variable_prediction_head": 1,
+    "itransformer/variable_embedding": 1,
+    "itransformer/variable_position_encoding": 1,
+    "linear/linear_forecast": 1,
+    "mlp/gelu_activation": 1,
+    "mlp/input_projection": 2,
+    "mlp/output_projection": 1,
+    "nlinear/channel_independent_linear": 1,
+    "nlinear/instance_last_shift": 1,
+    "nlinear/output_unshift": 4,
+    "patchtst/channel_independence": 1,
+    "patchtst/denorm": 4,
+    "patchtst/flatten_head": 1,
+    "patchtst/instance_norm": 1,
+    "patchtst/patch_embedding": 4,
+    "patchtst/reverse_channel": 2,
+    "patchtst/transformer_encoder": 2,
+    "tcn/depthwise_conv2": 1,
+    "tcn/dilated_depthwise_conv1": 3,
+    "tcn/linear_output_head": 1,
+    "transformer/input_projection": 2,
+    "transformer/positional_encoding": 1,
+    "transformer/prediction_head": 1,
+    "transformer/transformer_encoder": 1,
+    "tsmixer/feature_mixing": 2,
+    "tsmixer/output_head": 1,
+    "tsmixer/time_mixing": 2
+  },
+  "total_seconds": null
+}

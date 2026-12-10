@@ -1,0 +1,86 @@
+{
+  "attempt": 5,
+  "temperature": 0.6,
+  "fed_back": [
+    "形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"trend_linear_head(('B*C', 'H')) -> seasonal_linear_head(('B*C', 'L'))\"]"
+  ],
+  "response": {
+    "mappings": [
+      {
+        "segment": "series_decomposition",
+        "slot": "decomposition",
+        "component": "series_decomposition",
+        "contract": "(B,L,C)->(B,L,C)",
+        "op": null
+      },
+      {
+        "segment": "fold_to_channel_independent",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B,L,C)->(B*C,L)",
+        "op": [
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          },
+          {
+            "op": "reshape",
+            "shape": [
+              "-1",
+              "L"
+            ]
+          }
+        ]
+      },
+      {
+        "segment": "trend_linear_head",
+        "slot": "output_head",
+        "component": "trend_linear_head",
+        "contract": "(B*C,L)->(B*C,H)",
+        "op": null
+      },
+      {
+        "segment": "seasonal_linear_head",
+        "slot": "output_head",
+        "component": "seasonal_linear_head",
+        "contract": "(B*C,L)->(B*C,H)",
+        "op": null
+      },
+      {
+        "segment": "dual_branch_sum",
+        "slot": "attention_fusion",
+        "component": "dual_branch_sum",
+        "contract": "(B*C,H)->(B*C,H)",
+        "op": null
+      },
+      {
+        "segment": "unfold_to_output",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B*C,H)->(B,H,C)",
+        "op": [
+          {
+            "op": "reshape",
+            "shape": [
+              "B",
+              "C",
+              "H"
+            ]
+          },
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

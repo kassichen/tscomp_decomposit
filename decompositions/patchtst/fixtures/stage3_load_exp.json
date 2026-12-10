@@ -6,6 +6,13 @@
     "loaded": true,
     "error": ""
   },
+  "channel_independence": {
+    "aligned": true,
+    "missing": [],
+    "unexpected": [],
+    "loaded": true,
+    "error": ""
+  },
   "patch_embedding": {
     "aligned": true,
     "missing": [],
@@ -27,7 +34,14 @@
     "loaded": true,
     "error": ""
   },
-  "instance_denorm": {
+  "reverse_channel": {
+    "aligned": true,
+    "missing": [],
+    "unexpected": [],
+    "loaded": true,
+    "error": ""
+  },
+  "denorm": {
     "aligned": true,
     "missing": [],
     "unexpected": [],

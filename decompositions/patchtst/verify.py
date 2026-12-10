@@ -2,7 +2,7 @@
 
 - 端到端（方案 Step 1 / RQ2）：装配模型 f_c 与原模型 M 加载同一份权重，
   同一输入下 allclose(atol=1e-5, rtol=1e-4)，报告 max|Δ| 与相对误差。
-- 组件级参考（方案 Step 2 / RQ1）：在原模型槽位边界挂 forward_hook 捕获
+- 组件级参考（方案 Step 2 / RQ1）：在原模型对应槽位处挂 forward_hook 捕获
 参考中间张量，每个组件以参考输入单独运行，输出与参考对比，产出漂移表。
 """
 
@@ -82,7 +82,7 @@ def run_component_golden(configs, seed=0, batch=2):
     torch.manual_seed(seed + 123)
     x = torch.randn(batch, configs.seq_len, configs.enc_in)
 
-    # 在原模型槽位边界捕获参考中间张量
+    # 在原模型对应槽位处捕获参考中间张量
     goldens = {}
     handles = [
         M.patch_embedding.register_forward_pre_hook(_hook_pre("tok_in", goldens)),

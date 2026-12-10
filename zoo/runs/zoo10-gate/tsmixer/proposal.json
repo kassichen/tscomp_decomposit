@@ -1,0 +1,54 @@
+{
+  "components": [
+    {
+      "name": "time_mixing",
+      "slot": "backbone",
+      "role": "implement-new",
+      "contract": "(B,L,C)->(B,L,C)",
+      "mechanism": "沿序列长度 L 做两层 MLP（L→hidden→L）并加残差连接",
+      "weight_keys": [
+        "time_fc1.weight",
+        "time_fc1.bias",
+        "time_fc2.weight",
+        "time_fc2.bias"
+      ],
+      "source_module": "time_fc1/time_fc2"
+    },
+    {
+      "name": "feature_mixing",
+      "slot": "backbone",
+      "role": "implement-new",
+      "contract": "(B,L,C)->(B,L,C)",
+      "mechanism": "沿通道数 C 做两层 MLP（C→hidden→C）并加残差连接",
+      "weight_keys": [
+        "feat_fc1.weight",
+        "feat_fc1.bias",
+        "feat_fc2.weight",
+        "feat_fc2.bias"
+      ],
+      "source_module": "feat_fc1/feat_fc2"
+    },
+    {
+      "name": "output_head",
+      "slot": "output_head",
+      "role": "implement-new",
+      "contract": "(B,L,C)->(B,H,C)",
+      "mechanism": "对时间维做线性映射 Linear(seq_len→pred_len)，将 L 映射为预测长度 H",
+      "weight_keys": [
+        "head.weight",
+        "head.bias"
+      ],
+      "source_module": "head"
+    }
+  ],
+  "glue": [
+    "permute (B,L,C)->(B,C,L) 使特征 MLP 作用于通道维",
+    "permute (B,C,L)->(B,L,C) 还原回时间维布局",
+    "残差连接由 forward 中张量加法实现，无独立参数"
+  ],
+  "notes": [
+    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+  ],
+  "weight_coverage": 10,
+  "weight_total": 10
+}

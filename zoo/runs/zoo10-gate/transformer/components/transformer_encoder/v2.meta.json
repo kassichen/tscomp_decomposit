@@ -1,0 +1,30 @@
+{
+  "component": "transformer_encoder",
+  "slot": "backbone",
+  "contract": "(B,L,d)->(B,L,d)",
+  "reason": "修复",
+  "weight_map": {
+    "encoder.layers.0.self_attn.in_proj_weight": "encoder.layers.0.self_attn.in_proj_weight",
+    "encoder.layers.0.self_attn.in_proj_bias": "encoder.layers.0.self_attn.in_proj_bias",
+    "encoder.layers.0.self_attn.out_proj.weight": "encoder.layers.0.self_attn.out_proj.weight",
+    "encoder.layers.0.self_attn.out_proj.bias": "encoder.layers.0.self_attn.out_proj.bias",
+    "encoder.layers.0.linear1.weight": "encoder.layers.0.linear1.weight",
+    "encoder.layers.0.linear1.bias": "encoder.layers.0.linear1.bias",
+    "encoder.layers.0.linear2.weight": "encoder.layers.0.linear2.weight",
+    "encoder.layers.0.linear2.bias": "encoder.layers.0.linear2.bias",
+    "encoder.layers.0.norm1.weight": "encoder.layers.0.norm1.weight",
+    "encoder.layers.0.norm1.bias": "encoder.layers.0.norm1.bias",
+    "encoder.layers.0.norm2.weight": "encoder.layers.0.norm2.weight",
+    "encoder.layers.0.norm2.bias": "encoder.layers.0.norm2.bias"
+  },
+  "triggered_by": [
+    "state_dict key 对齐风险：nn.TransformerEncoderLayer 的 self_attn 使用 in_proj_weight/in_proj_bias 仅在 nn.MultiheadAttention 的 _qkv_same_embed_dim=True 时成立；若 configs.d_model 不能被 configs.n_heads 整除或未显式设置 kdim/vdim，可能退化为 q_proj_weight/k_proj_weight/v_proj_weight，导致 in_proj_weight/in_proj_bias 缺失",
+    "未校验 configs.d_model % configs.n_heads == 0，若不整除会在构造时抛错或产生非预期参数形状",
+    "forward 未处理输入形状约束 (B,L,d)：若输入为 (L,B,d) 或缺少 batch 维，batch_first=True 下会静默产生错误结果而非报错，缺少形状断言",
+    "未显式设置 norm_first，默认 False（post-norm），与规划中 norm1/norm2 的语义一致但未在代码中显式声明，存在配置漂移风险",
+    "未显式设置 bias 参数，若 configs 中隐含 bias=False 则 linear1.bias/linear2.bias/in_proj_bias/out_proj.bias 等 key 将缺失，与必须对齐的 weight_keys 不符",
+    "未处理 activation 取值映射（如 'gelu'/'relu'），若 configs.activation 为自定义字符串会抛错",
+    "未设置 enable_nested_tensor=False，在 batch_first=True 且 eval 模式下可能触发嵌套张量优化，影响输出与调试一致性"
+  ],
+  "version": 2
+}

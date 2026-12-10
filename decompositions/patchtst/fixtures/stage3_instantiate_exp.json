@@ -1,11 +1,16 @@
 {
-  "flatten_head": {
-    "params": 147552,
+  "channel_independence": {
+    "params": 0,
     "ok": true,
     "error": ""
   },
-  "instance_denorm": {
+  "denorm": {
     "params": 0,
+    "ok": true,
+    "error": ""
+  },
+  "flatten_head": {
+    "params": 147552,
     "ok": true,
     "error": ""
   },
@@ -16,6 +21,11 @@
   },
   "patch_embedding": {
     "params": 2048,
+    "ok": true,
+    "error": ""
+  },
+  "reverse_channel": {
+    "params": 0,
     "ok": true,
     "error": ""
   },

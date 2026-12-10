@@ -1,0 +1,8 @@
+{
+  "component": "series_decomposition",
+  "slot": "decomposition",
+  "contract": "(B,L,C)->(B,L,C)",
+  "reason": "首次生成",
+  "weight_map": {},
+  "version": 1
+}

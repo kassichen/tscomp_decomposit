@@ -1,0 +1,83 @@
+{
+  "passed": false,
+  "mappings": [
+    {
+      "segment": "instance_norm",
+      "slot": "normalization",
+      "component": "InstanceNorm",
+      "contract": "(B,L,C)->(B,L,C)",
+      "op": null,
+      "provides": [
+        "means",
+        "stdev"
+      ],
+      "consumes": []
+    },
+    {
+      "segment": "channel_independence",
+      "slot": "channel_adaptation",
+      "component": "ChannelIndependence",
+      "contract": "(B,L,C)->(B*C,L)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "patch_embedding",
+      "slot": "embedding",
+      "component": "PatchEmbedding",
+      "contract": "(B,L)->(B,Np,d)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "transformer_encoder",
+      "slot": "backbone",
+      "component": "TransformerEncoder",
+      "contract": "(B,Np,d)->(B,Np,d)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "encoder_batchnorm",
+      "slot": "attention_fusion",
+      "component": "EncoderBatchNorm",
+      "contract": "(B,Np,d)->(B,Np,d)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "flatten_head",
+      "slot": "output_head",
+      "component": "FlattenHead",
+      "contract": "(B,Np,d)->(B,H)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "channel_dependence",
+      "slot": "reverse_adaptation",
+      "component": "ChannelDependence",
+      "contract": "(B*C,H)->(B,H,C)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "reverse_instance_norm",
+      "slot": "reverse_norm",
+      "component": "ReverseInstanceNorm",
+      "contract": "(B,H,C)->(B,H,C)",
+      "op": null,
+      "provides": [],
+      "consumes": [
+        "means",
+        "stdev"
+      ]
+    }
+  ]
+}

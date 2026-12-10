@@ -60,7 +60,7 @@
 
 ### Step 2 — 组件级 golden reference（RQ1，定位漂移）
 
-1. 在原模型 M 的 11 个槽位边界各挂 `forward_hook`，跑固定输入，存 golden 中间张量 `{g_k}`。
+1. 在原模型 M 的 11 个槽位处各挂 `forward_hook`，跑固定输入，存 golden 中间张量 `{g_k}`。
 2. 用 `forwardMappings` 对齐：每个提取组件 `c_k` 以 `g_{k-1}` 为输入单独跑，输出与 `g_k` 对比。
 3. **产出**：组件级漂移表——每行一个组件 + `max|Δ|` + 是否超容差 + 该组件是 implement-new 还是 reuse。超容差的组件即"语义漂移"元凶。
 
@@ -97,12 +97,12 @@
 
 ## 5. 关键设计点 / 会踩的坑
 
-1. **权重映射是最难的一步**。agent 按槽位契约重写代码，参数名/形状可能变。建议：让组件保留与源码一致的子结构命名，或额外输出 `weight_map.json`；否则数值等价无法做，只能退化为行为等价。
+1. **权重映射是最难的一步**。agent 按槽位规定的输入输出形状重写代码，参数名/形状可能变。建议：让组件保留与源码一致的子结构命名，或额外输出 `weight_map.json`；否则数值等价无法做，只能退化为行为等价。
 2. **implement-new vs reuse 必须分开测**。`reuseDeclarations` 明确指出哪些是复用——复用组件来自别的代码库，数值天然可能不等价，硬要求 `allclose` 会误报。
 3. **dropout / 随机性**。等价性在 `eval()`（dropout=0）下做；`train()` 下单独验证 dropout 的统计性质（期望不漂移、方差符合 p）。
 4. **glue 不算组件**。论文明确 reshape / permute / 单线性层不是组件，`forwardMappings` 会标出——这些段不做组件级验证，只经 Step 1 端到端间接覆盖。
 5. **为什么比论文强**：论文 Compatibility 只保证"shape 对 + 值有限"，一个删掉残差或改错注意力缩放的组件能过 Compatibility 却会挂掉本方案的 Step 1 / 2。本方案抓的是论文没抓到的"静默语义漂移"。
-6. **粒度对齐**：本方案沿用论文的**机制/槽位级**粒度（组件 = 一个独立机制，映射到契约固定的槽位），不拆 backbone、不拆单线性层/reshape（论文 Plan Reviewer 的粒度规则）。
+6. **粒度对齐**：本方案沿用论文的**机制/槽位级**粒度（组件 = 一个独立机制，映射到输入输出形状固定的槽位），不拆 backbone、不拆单线性层/reshape（论文 Plan Reviewer 的粒度规则）。
 
 ---
 
@@ -112,8 +112,8 @@
 TscompAgentValidation/
 ├── PATCHTST_DECOMPOSITION_PLAN.md   # 本文档
 ├── golden/
-│   ├── capture_golden.py            # 在原模型槽位边界 hook 捕获中间张量
-│   └── *.pt                         # 11 个槽位边界 golden 张量
+│   ├── capture_golden.py            # 在原模型槽位处 hook 捕获中间张量
+│   └── *.pt                         # 11 个槽位处的 golden 张量
 ├── equivalence/
 │   ├── weight_map.py                # 原模型权重 → 组件权重的映射
 │   ├── test_end2end.py              # Step 1 端到端重组等价（RQ2）
@@ -143,9 +143,9 @@ TscompAgentValidation/
 
 ## 8. 附：论文拆解机制速查（本方案的事实依据）
 
-- **功能槽位（Table 9，张量契约）**：Normalization `(B,L,C)→(B,L,C)`；Feature Attention `(B,L,C)→(B,L,C)`；Channel Adaptation `CD↔CI`；Decomposition `(B,L,C)→Trend+Season`；Embedding `(B,L,C)→(B,L′,d)`；Backbone `(B,L′,d)→(B,L′,d)`；Output Head `(B,L′,d)→(B,H,C)`；Reverse Adaptation `CI→CD`；Attention Fusion `Residual`；RAG Fusion `Retrieval`；Reverse Norm `(B,H,C)→(B,H,C)`。
+- **功能槽位（Table 9，每个槽位的张量形状约束 = 输入形状→输出形状）**：Normalization `(B,L,C)→(B,L,C)`；Feature Attention `(B,L,C)→(B,L,C)`；Channel Adaptation `(B,L,C)→(B*C,L)`（把 C 折进 batch）；Decomposition `(B,L,C)→(B,L,C)`（趋势、季节两路，形状相同）；Embedding `(B,L,C)→(B*C,Np,d)`；Backbone `(B,Np,d)→(B,Np,d)`（通道独立时 B 实为 B*C）；Output Head `(B,Np,d)→(B,H,C)`；Reverse Adaptation `(B*C,H)→(B,H,C)`（把折进 batch 的 C 展开）；Attention Fusion `(B,L,C)→(B,L,C)`（两路同形状相加）；RAG Fusion `(B,L,C)→(B,L,C)`（外部检索结果参与，形状不变）；Reverse Norm `(B,H,C)→(B,H,C)`。
 - **约束**：agent 只往已有非 backbone 槽位加组件；backbone 是固定装配槽位，不拆、不新增槽位。
-- **粒度规则（Plan Reviewer）**：组件 = 一个独立机制；不把多个机制/完整 backbone/一大段 forward 打包成一个组件；不把单个 reshape / permute / 线性层 / 胶水拆成组件。
-- **拆解流程**：Proposal（3 个 discusser 并行 → planner 融合 → reviewer 迭代）→ Implementation（implementer → 确定性契约检查 + consistency reviewer → 迭代修复）→ Global Consolidation（preflight + 组合冒烟 + 工程修复 + 去重）。
-- **验证门（LLM 不能直接改共享状态）**：语法、registry 注册、槽位契约、shape/dtype、运行时冒烟；兼容性契约（allow-domain 静态校验）。
+- **粒度规则（Plan Reviewer）**：组件 = 一个独立机制；不把多个机制/完整 backbone/一大段 forward 打包成一个组件；不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件。
+- **拆解流程**：Proposal（3 个 discusser 并行 → planner 融合 → reviewer 迭代）→ Implementation（implementer → 确定性检查 + consistency reviewer → 迭代修复）→ Global Consolidation（preflight + 组合冒烟 + 工程修复 + 去重）。
+- **验证门（LLM 不能直接改共享状态）**：语法、registry 注册、槽位是否合法、输入输出形状/dtype、运行时冒烟；allow-domain 静态白名单检查。
 

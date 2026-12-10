@@ -74,7 +74,7 @@ def build_report(group: str) -> str:
         if stage2 and stage2.get("weight_coverage"):
             wc = stage2["weight_coverage"]
             L.append(f"\n- 权重覆盖：**{wc['assigned']}/{wc['total']}** key 已划分")
-        L.append("\n> **说明**：阶段一 LLM 读源码识别机制、规划出组件边界。"
+        L.append("\n> **说明**：阶段一 LLM 读源码识别机制、规划出组件划分。"
                  "上表列出每个组件的名称、槽位、role、对应原模型子模块（source_module，inline 表示内联代码）"
                  "及拥有的权重 key 数；权重覆盖 N/N 表示原模型所有参数都被划分到某个组件。")
     else:
@@ -88,14 +88,14 @@ def build_report(group: str) -> str:
                  f"{sum(ch['passed'] for ch in c['checks'])}/{len(c['checks'])}",
                  "PASS" if all(ch["passed"] for ch in c["checks"]) else "FAIL"]
                 for c in stage2.get("components", [])]
-        L.append(_md_table(["组件", "参数数", "契约检查", "结果"], rows))
+        L.append(_md_table(["组件", "参数数", "确定性检查", "结果"], rows))
         if stage2.get("fwm_checks"):
             frows = [[f["name"], "OK" if f["passed"] else "XX"] for f in stage2["fwm_checks"]]
             L.append("\n**forwardMappings 确定性检查**\n")
             L.append(_md_table(["检查", "结果"], frows))
         L.append("\n> **说明**：阶段二 LLM 按阶段一的组件声明生成每个组件的代码（.py 文件），"
                  "由确定性检查（语法/导入/注册）把关，LLM 不能绕过；同时生成 forwardMappings——"
-                 "原模型 forward 每一段映射到组件或 glue 的装配配方（见下一节）。")
+                 "原模型 forward 每一段映射到组件或 glue 的装配分段表（见下一节）。")
     else:
         L.append("_未生成_")
     L.append("")
@@ -106,8 +106,8 @@ def build_report(group: str) -> str:
         rows = [[m.get("segment"), m.get("slot"), m.get("component") or "glue"]
                 for m in fwm.get("mappings", [])]
         L.append(_md_table(["forward 段", "槽位", "组件"], rows))
-        L.append("\n> **说明**：这张表是「原模型 forward 每一步 → 谁负责」的装配配方。"
-                 "列表顺序 = 装配顺序；`组件` 为空表示该段是 glue（reshape/permute 等非语义胶水，不算组件），"
+        L.append("\n> **说明**：这张表是「原模型 forward 每一步 → 谁负责」的装配分段表。"
+                 "列表顺序 = 装配顺序；`组件` 为空表示该段是 glue（只做 reshape/permute 这类纯形状变换，不算组件），"
                  "装配时由 glue 的 op 操作把相邻组件接起来。")
     else:
         L.append("_未生成_")
@@ -189,7 +189,7 @@ def build_report(group: str) -> str:
     L.append("- **statistics not set**：norm/denorm 被拆成两个组件，统计量（mean/stdev）无法跨组件传递，"
             "反标准化失效（inline 代码拆成组件时常见的语义断裂）。")
     L.append("- **shape 失配（如 7 vs 14、7 vs 96）**：forwardMappings 的 glue 操作（permute/reshape）与"
-            "组件 forward 的输入边界不一致——LLM 的装配配方和组件实现接口没对齐。")
+            "组件 forward 的输入形状不一致——LLM 的装配分段表和组件实现接口没对齐。")
     L.append("")
 
     # 结论

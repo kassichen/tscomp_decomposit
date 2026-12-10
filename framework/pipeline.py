@@ -2,7 +2,7 @@
 
 每个阶段的「Agent」是一个可替换的接口；本框架给默认实现：
   - 阶段一 DecompositionProposal   : 探索 -> 规划 -> 评审（粒度规则）迭代，产 Proposal
-  - 阶段二 ComponentImplementation  : 实现 -> 确定性契约检查 -> 语义评审，迭代修复，产 Candidate
+  - 阶段二 ComponentImplementation  : 实现 -> 确定性检查 -> 语义评审，迭代修复，产 Candidate
   - 阶段三 GlobalConsolidation      : 端到端装配 ExecCheck -> 失败签名 -> Resolve，迭代，产 verified 池
 
 子类只需覆写 propose()/implement()/resolve() 等「智能」决策点，
@@ -27,7 +27,7 @@ class DecompositionProposal:
     """阶段一：Decomposition Proposal（Eq. 3）。
 
     Agentexp 探索源码与论文 -> Evidence；Agentplan 依 Evidence 与池快照规划 Proposal；
-    Agentplan_rev 按粒度规则 + 槽位契约评审，迭代 refine 直到问题解决或达到 Rp。
+    Agentplan_rev 按粒度规则 + 槽位的输入输出形状评审，迭代 refine 直到问题解决或达到 Rp。
     """
 
     def __init__(self, rp: int = 3):
@@ -76,7 +76,7 @@ class DecompositionProposal:
 class ComponentImplementation:
     """阶段二：Component Implementation（Eq. 4）。
 
-    Agentimp 依 Proposal 生成候选组件；每轮跑确定性契约检查（语法/导入/注册/
+    Agentimp 依 Proposal 生成候选组件；每轮跑确定性检查（语法/导入/注册/
     shape/有限性/冒烟）并对齐语义评审（Agentcode_rev），迭代修复到全过或达到 Rimpl。
     """
 
@@ -95,7 +95,7 @@ class ComponentImplementation:
         """依 code_review 问题修复（Agentimp 的第 r+1 轮）。默认不修复。"""
 
     def contract_checks(self, cand: Candidate, workspace: dict) -> None:
-        """由子类填充 cand.checks（确定性契约检查）。"""
+        """由子类填充 cand.checks（语法/导入/注册等确定性检查）。"""
 
     def run(self, proposal: Proposal, workspace: dict) -> list[Candidate]:
         # 数据流：implement 产出 Candidate 列表（spec 引用 ProposedComponent 声明）

@@ -1,0 +1,15 @@
+{
+  "component": "input_projection",
+  "slot": "embedding",
+  "contract": "(B,L,C)->(B,L,d)",
+  "reason": "修复",
+  "weight_map": {
+    "embed.weight": "embed.weight",
+    "embed.bias": "embed.bias"
+  },
+  "triggered_by": [
+    "确定性检查「import」未通过：module '_comp' has no attribute 'input_projection'",
+    "确定性检查「shape_run」未通过：input_projection 未注册（类名与组件名不一致？）"
+  ],
+  "version": 2
+}

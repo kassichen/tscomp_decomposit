@@ -1,0 +1,37 @@
+{
+  "attempt": 1,
+  "temperature": null,
+  "fed_back": null,
+  "response": {
+    "mappings": [
+      {
+        "segment": "channel_independent_reshape",
+        "slot": "channel_adaptation",
+        "component": "channel_independent_reshape",
+        "contract": "(B,L,C)->(B*C,L)",
+        "op": null
+      },
+      {
+        "segment": "gru_encoder",
+        "slot": "backbone",
+        "component": "gru_encoder",
+        "contract": "(B*C,L,1)->(B*C,1,32)",
+        "op": null
+      },
+      {
+        "segment": "linear_prediction_head",
+        "slot": "output_head",
+        "component": "linear_prediction_head",
+        "contract": "(B*C,32)->(B*C,H)",
+        "op": null
+      },
+      {
+        "segment": "channel_restore_reshape",
+        "slot": "reverse_adaptation",
+        "component": "channel_restore_reshape",
+        "contract": "(B*C,H)->(B,H,C)",
+        "op": null
+      }
+    ]
+  }
+}

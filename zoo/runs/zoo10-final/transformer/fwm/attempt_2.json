@@ -1,0 +1,54 @@
+{
+  "attempt": 2,
+  "temperature": 0.3,
+  "fed_back": [
+    "glue 只允许 permute/reshape（其余算子必须由组件实现）: ['last_timestep: slice']"
+  ],
+  "response": {
+    "mappings": [
+      {
+        "segment": "input_projection",
+        "slot": "embedding",
+        "component": "input_projection",
+        "contract": "(B,L,C)->(B,L,d)",
+        "op": null
+      },
+      {
+        "segment": "positional_encoding",
+        "slot": "attention_fusion",
+        "component": "positional_encoding",
+        "contract": "(B,L,d)->(B,L,d)",
+        "op": null
+      },
+      {
+        "segment": "transformer_encoder",
+        "slot": "backbone",
+        "component": "transformer_encoder",
+        "contract": "(B,L,d)->(B,L,d)",
+        "op": null
+      },
+      {
+        "segment": "last_timestep",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B,L,d)->(B,d)",
+        "op": [
+          {
+            "op": "reshape",
+            "shape": [
+              "B",
+              "d"
+            ]
+          }
+        ]
+      },
+      {
+        "segment": "prediction_head",
+        "slot": "output_head",
+        "component": "prediction_head",
+        "contract": "(B,d)->(B,H,C)",
+        "op": null
+      }
+    ]
+  }
+}

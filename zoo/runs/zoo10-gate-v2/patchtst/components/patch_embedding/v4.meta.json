@@ -1,0 +1,18 @@
+{
+  "component": "patch_embedding",
+  "slot": "embedding",
+  "contract": "(B*C,L)->(B*C,Np,d)",
+  "reason": "修复",
+  "weight_map": {
+    "patch_embedding.value_embedding.weight": "value_embedding.weight",
+    "patch_embedding.position_embedding.pe": "position_embedding.pe"
+  },
+  "triggered_by": [
+    "PositionalEmbedding.forward 返回 self.pe[:, :x.size(1)]，但此处 x 已是 (B*C, Np, d_model) 三维张量，x.size(1)=Np 正确，但 pe 形状为 (1, max_len, d_model)，与 x 相加时依赖广播，语义上位置编码按 patch 索引取用，机制可接受；不过若 Np > max_len 会静默截断，缺少边界检查（次要）。",
+    "ReplicationPad1d 的 padding 默认取 configs.padding 或 stride，规划仅说“尾部填充”，未明确 padding 值；若 configs 无 padding 属性则用 stride，与 PatchTST 原实现一致，但需确认规划期望的 padding 值，存在潜在不一致。",
+    "state_dict key 对齐：value_embedding.weight 存在且形状为 (d_model, patch_len)，符合；position_embedding.pe 通过 register_buffer 注册，key 为 patch_embedding.position_embedding.pe，符合。",
+    "输出形状 (B*C, Np, d_model) 与声明一致；unfold 后维度为 (B*C, Np, patch_len)，经 Linear 投影正确。",
+    "位置编码在 value_embedding 之后相加，x 为三维，pe 为三维，广播正确，机制实现无误。"
+  ],
+  "version": 4
+}

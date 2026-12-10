@@ -1,0 +1,1 @@
+{"code": "import torch\nimport torch.nn as nn\n\n\nclass channel_independent_reshape(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n\n    def forward(self, x):\n        # x: (B, L, C) -> (B*C, L)\n        b, l, c = x.shape\n        return x.permute(0, 2, 1).reshape(b * c, l)\n", "weight_map": {}}

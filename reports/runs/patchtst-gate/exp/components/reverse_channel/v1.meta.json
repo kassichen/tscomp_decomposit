@@ -1,0 +1,8 @@
+{
+  "component": "reverse_channel",
+  "slot": "reverse_adaptation",
+  "contract": "(B*C,H)->(B,H,C)",
+  "reason": "首次生成",
+  "weight_map": {},
+  "version": 1
+}

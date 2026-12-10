@@ -1,0 +1,213 @@
+{
+  "weight_coverage": {
+    "assigned": 0,
+    "total": 0
+  },
+  "components": [
+    {
+      "name": "InstanceNorm",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\ctrl\\InstanceNorm.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "InstanceNorm 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "InstanceNorm 已注册"
+        }
+      ]
+    },
+    {
+      "name": "ChannelIndependence",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\ctrl\\ChannelIndependence.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "ChannelIndependence 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "ChannelIndependence 已注册"
+        }
+      ]
+    },
+    {
+      "name": "PatchEmbedding",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\ctrl\\PatchEmbedding.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "PatchEmbedding 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "PatchEmbedding 已注册"
+        }
+      ]
+    },
+    {
+      "name": "TransformerEncoder",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\ctrl\\TransformerEncoder.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "TransformerEncoder 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "TransformerEncoder 已注册"
+        }
+      ]
+    },
+    {
+      "name": "EncoderBatchNorm",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\ctrl\\EncoderBatchNorm.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "EncoderBatchNorm 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "EncoderBatchNorm 已注册"
+        }
+      ]
+    },
+    {
+      "name": "FlattenHead",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\ctrl\\FlattenHead.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "FlattenHead 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "FlattenHead 已注册"
+        }
+      ]
+    },
+    {
+      "name": "ReverseInstanceNorm",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\ctrl\\ReverseInstanceNorm.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "ReverseInstanceNorm 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "ReverseInstanceNorm 已注册"
+        }
+      ]
+    },
+    {
+      "name": "ChannelDependence",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\ctrl\\ChannelDependence.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "ChannelDependence 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "ChannelDependence 已注册"
+        }
+      ]
+    }
+  ],
+  "fwm_checks": [
+    {
+      "name": "fwm_slot",
+      "passed": true,
+      "detail": "全部槽位合法"
+    },
+    {
+      "name": "fwm_component",
+      "passed": true,
+      "detail": "组件引用全部在提案内"
+    },
+    {
+      "name": "fwm_glue",
+      "passed": true,
+      "detail": "glue 段无组件"
+    },
+    {
+      "name": "fwm_coverage",
+      "passed": true,
+      "detail": "全部组件已映射"
+    },
+    {
+      "name": "fwm_contract_chain",
+      "passed": false,
+      "detail": "形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"channel_independence(('B*C', 'L')) -> patch_embedding(('B', 'L'))\", \"flatten_head(('B', 'H')) -> channel_dependence(('B*C', 'H'))\"]"
+    },
+    {
+      "name": "fwm_component_contract",
+      "passed": false,
+      "detail": "组件形状与提案不一致: ['patch_embedding(PatchEmbedding): 分段表写 (B,L)->(B,Np,d) ≠ 提案 (B,L)->(B,patch_num,d_model)', 'transformer_encoder(TransformerEncoder): 分段表写 (B,Np,d)->(B,Np,d) ≠ 提案 (B,patch_num,d_model)->(B,patch_num,d_model)', 'encoder_batchnorm(EncoderBatchNorm): 分段表写 (B,Np,d)->(B,Np,d) ≠ 提案 (B,patch_num,d_model)->(B,patch_num,d_model)', 'flatten_head(FlattenHead): 分段表写 (B,Np,d)->(B,H) ≠ 提案 (B,patch_num,d_model)->(B,H)']"
+    },
+    {
+      "name": "fwm_state",
+      "passed": true,
+      "detail": "跨段状态闭合"
+    }
+  ]
+}

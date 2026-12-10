@@ -1,0 +1,62 @@
+[
+  {
+    "segment": "input_permute",
+    "slot": "glue",
+    "component": null,
+    "contract": "(B,L,C)->(B*C,L)",
+    "op": [
+      {
+        "op": "permute",
+        "dims": [
+          0,
+          2,
+          1
+        ]
+      },
+      {
+        "op": "reshape",
+        "shape": [
+          "B*C",
+          "L"
+        ]
+      }
+    ],
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "linear_forecast_head",
+    "slot": "output_head",
+    "component": "linear_forecast_head",
+    "contract": "(B*C,L)->(B*C,H)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "output_reshape",
+    "slot": "glue",
+    "component": null,
+    "contract": "(B*C,H)->(B,H,C)",
+    "op": [
+      {
+        "op": "reshape",
+        "shape": [
+          "B",
+          "C",
+          "H"
+        ]
+      },
+      {
+        "op": "permute",
+        "dims": [
+          0,
+          2,
+          1
+        ]
+      }
+    ],
+    "provides": [],
+    "consumes": []
+  }
+]

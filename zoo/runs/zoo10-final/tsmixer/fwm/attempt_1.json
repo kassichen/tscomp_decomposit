@@ -1,0 +1,30 @@
+{
+  "attempt": 1,
+  "temperature": null,
+  "fed_back": null,
+  "response": {
+    "mappings": [
+      {
+        "segment": "time_mixing",
+        "slot": "backbone",
+        "component": "time_mixing",
+        "contract": "(B,L,C)->(B,L,C)",
+        "op": null
+      },
+      {
+        "segment": "feature_mixing",
+        "slot": "backbone",
+        "component": "feature_mixing",
+        "contract": "(B,L,C)->(B,L,C)",
+        "op": null
+      },
+      {
+        "segment": "output_head",
+        "slot": "output_head",
+        "component": "output_head",
+        "contract": "(B,L,C)->(B,H,C)",
+        "op": null
+      }
+    ]
+  }
+}

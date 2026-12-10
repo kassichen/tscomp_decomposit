@@ -1,0 +1,11 @@
+{
+  "component": "seasonal_linear_head",
+  "slot": "output_head",
+  "contract": "(B*C,L)->(B*C,H)",
+  "reason": "首次生成",
+  "weight_map": {
+    "linear_seasonal.weight": "linear_seasonal.weight",
+    "linear_seasonal.bias": "linear_seasonal.bias"
+  },
+  "version": 1
+}

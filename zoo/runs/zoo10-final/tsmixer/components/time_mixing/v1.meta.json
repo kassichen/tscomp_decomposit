@@ -1,0 +1,13 @@
+{
+  "component": "time_mixing",
+  "slot": "backbone",
+  "contract": "(B,L,C)->(B,L,C)",
+  "reason": "首次生成",
+  "weight_map": {
+    "time_fc1.weight": "time_fc1.weight",
+    "time_fc1.bias": "time_fc1.bias",
+    "time_fc2.weight": "time_fc2.weight",
+    "time_fc2.bias": "time_fc2.bias"
+  },
+  "version": 1
+}

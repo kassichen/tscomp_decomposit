@@ -11,7 +11,7 @@
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/instance_norm.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp\\instance_norm.py 语法通过"
         },
         {
           "name": "import",
@@ -22,6 +22,37 @@
           "name": "registry",
           "passed": true,
           "detail": "instance_norm 已注册"
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致"
+        }
+      ]
+    },
+    {
+      "name": "channel_independence",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp\\channel_independence.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "channel_independence 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "channel_independence 已注册"
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 96, 7) -> (28, 96) 前向形状一致"
         }
       ]
     },
@@ -32,7 +63,7 @@
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/patch_embedding.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp\\patch_embedding.py 语法通过"
         },
         {
           "name": "import",
@@ -43,6 +74,11 @@
           "name": "registry",
           "passed": true,
           "detail": "patch_embedding 已注册"
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 96) -> (28, 12, 128) 前向形状一致"
         }
       ]
     },
@@ -53,7 +89,7 @@
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/transformer_encoder.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp\\transformer_encoder.py 语法通过"
         },
         {
           "name": "import",
@@ -64,6 +100,11 @@
           "name": "registry",
           "passed": true,
           "detail": "transformer_encoder 已注册"
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 12, 128) -> (28, 12, 128) 前向形状一致"
         }
       ]
     },
@@ -74,7 +115,7 @@
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/flatten_head.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp\\flatten_head.py 语法通过"
         },
         {
           "name": "import",
@@ -85,27 +126,63 @@
           "name": "registry",
           "passed": true,
           "detail": "flatten_head 已注册"
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 12, 128) -> (28, 96) 前向形状一致"
         }
       ]
     },
     {
-      "name": "instance_denorm",
+      "name": "reverse_channel",
       "params": 0,
       "checks": [
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp/instance_denorm.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp\\reverse_channel.py 语法通过"
         },
         {
           "name": "import",
           "passed": true,
-          "detail": "instance_denorm 导入成功"
+          "detail": "reverse_channel 导入成功"
         },
         {
           "name": "registry",
           "passed": true,
-          "detail": "instance_denorm 已注册"
+          "detail": "reverse_channel 已注册"
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 96) -> (4, 96, 7) 前向形状一致"
+        }
+      ]
+    },
+    {
+      "name": "denorm",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp\\denorm.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "denorm 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "denorm 已注册"
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "跳过（需要外部状态）：forward 需要外部状态 ['means', 'stdev']（RuntimeError: denorm: normalization statistics (means/stdev) have not been provided by the upstream normalization step. Call set_stats() before running th）；本门不判失败，交由分段表的 provides/consumes 与 fwm_state 检查"
         }
       ]
     }
@@ -127,6 +204,16 @@
       "detail": "glue 段无组件"
     },
     {
+      "name": "fwm_glue_op",
+      "passed": true,
+      "detail": "glue 全部是纯形状变换"
+    },
+    {
+      "name": "fwm_glue_shape",
+      "passed": true,
+      "detail": "glue 的 op 与声明形状一致"
+    },
+    {
       "name": "fwm_coverage",
       "passed": true,
       "detail": "全部组件已映射"
@@ -134,7 +221,34 @@
     {
       "name": "fwm_contract_chain",
       "passed": true,
-      "detail": "契约全部衔接"
+      "detail": "相邻段形状全部衔接"
+    },
+    {
+      "name": "fwm_boundary",
+      "passed": true,
+      "detail": "装配链首末形状为 (B,L,C) -> (B,H,C)"
+    },
+    {
+      "name": "fwm_component_contract",
+      "passed": true,
+      "detail": "7 个组件的形状与提案一致"
+    },
+    {
+      "name": "fwm_state",
+      "passed": true,
+      "detail": "跨段状态闭合"
+    },
+    {
+      "name": "fwm_state_declared",
+      "passed": true,
+      "detail": "1 个需要外部状态的组件都已声明 consumes"
     }
-  ]
+  ],
+  "usage": {
+    "calls": 38,
+    "prompt_tokens": 343843,
+    "completion_tokens": 25378,
+    "cache_hit_tokens": 309376,
+    "cache_miss_tokens": 34467
+  }
 }

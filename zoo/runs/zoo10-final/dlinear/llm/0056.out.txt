@@ -1,0 +1,1 @@
+{"concerns": ["融合实现依赖装配器在 forward 前注入 self.trend_pred/self.seasonal_pred 外部张量，而非从输入 x 或模块内部计算两路预测；规划未说明该注入机制，存在 plan-code 一致性风险（若装配器不注入则 forward 直接报错）", "forward 实际返回 trend + seasonal，完全忽略输入 x（仅用于形状校验），输入到输出的数据通路与 (B*C,H)->(B*C,H) 的声明约束在语义上不匹配，需确认装配器确实以属性注入方式提供两路预测", "state_dict 为空且无参数，与必须对齐的 weight_keys（空列表）一致，但需确认装配器不会期望该槽位持有可学习融合权重"]}

@@ -11,6 +11,7 @@ LLM 只负责「智能决策」，解析/校验用确定性的 extract_json + �
 from __future__ import annotations
 
 from .artifacts import Evidence, Proposal, ProposedComponent
+from .contracts import contract_concerns
 from .llm import LLMClient, extract_json
 from .pipeline import DecompositionProposal
 from .slots import SLOTS, GRANULARITY_RULES
@@ -116,18 +117,19 @@ class LLMDecompositionProposal(DecompositionProposal):
             f"模型：{self.model_name}\n"
             f"现有组件池（可复用/参考）：{list(pool.keys()) or '（空）'}\n\n"
             f"探索证据：\n{evidence}\n\n"
-            f"可用的功能槽位（slot 必须从下面选）：\n{slot_text}\n\n"
+            f"可用的功能槽位（slot 必须从下面选；每行是「槽位名: 输入形状->输出形状（说明）」）：\n{slot_text}\n\n"
             f"粒度规则：\n{rules}"
             f"{weight_part}\n\n"
             "请输出 JSON，格式：\n"
             '{"model": "<模型名>", "components": ['
             '{"name": "<组件名>", "slot": "<槽位名>", "role": "implement-new 或 reuse", '
             '"source": "<原模型源码位置，如 文件:类/函数 及行号>", '
-            '"contract": "<张量契约，如 (B,L,C)->(B,L,C)>", "mechanism": "<机制一句话>", '
+            '"contract": "<张量形状约束，写成 输入形状->输出形状，如 (B,L,C)->(B*C,L)>", '
+            '"mechanism": "<机制一句话>", '
             '"source_module": "<该组件对应原模型实例的哪个子模块属性名，如 encoder/patch_embedding/head；'
             '若对应的是内联代码(无独立子模块，如 norm/denorm)则为 null>"'
             f'{weight_schema}' + '}], '
-            '"glue": ["<不拆成组件的胶水段，如 permute/reshape 说明>"]}'
+            '"glue": ["<不拆成组件、只做 permute/reshape 的段>"]}'
         )
 
     def _refine_user(self, proposal: Proposal, evidence: Evidence, concerns: list[str]) -> str:
@@ -142,6 +144,10 @@ class LLMDecompositionProposal(DecompositionProposal):
     def review(self, proposal: Proposal) -> list[str]:
         """框架确定性评审 +（实验组）权重覆盖检查：每个 key 恰好分给一个组件。"""
         concerns = super().review(proposal)
+        # 形状约束是否合规：必须能解析成 (…)->(…) 且只用标准维度符号。
+        # 缺这一门时，LLM 写出 CD<->CI / (B,L',d) 这类并非形状的写法也能通过阶段一，
+        # 直到阶段二排装配分段表才暴露，此时 7 个组件的生成成本已经花掉了。
+        concerns += contract_concerns(proposal.components)
         if self.use_weight_structure and self.state_dict_shapes:
             from collections import Counter
             assigned = [k for c in proposal.components for k in c.weight_keys]

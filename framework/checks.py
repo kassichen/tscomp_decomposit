@@ -1,7 +1,8 @@
-"""确定性契约检查（论文强调 LLM 不能直接改共享状态，验证门由确定性 harness 执行）。
+"""确定性检查（论文强调 LLM 不能直接改共享状态，验证门由确定性 harness 执行）。
 
 每个检查返回一个 ContractCheck。它们是「验证门」：
-语法、registry 注册、槽位契约、shape/dtype、运行时冒烟；兼容性契约（allow-domain 静态校验）。
+语法、registry 注册、槽位是否合法、输入输出形状/dtype、运行时冒烟；
+以及 allow-domain 的静态白名单检查。
 """
 
 from __future__ import annotations
@@ -11,9 +12,10 @@ import py_compile
 from pathlib import Path
 from typing import Any, Callable
 
-import torch
-
 from .artifacts import ContractCheck
+
+# 注：torch 只在真正做数值检查时用（shape/finite/smoke），改为函数内延迟导入，
+# 这样 `import framework` 与 `python -m framework.llm --check` 不要求装 torch。
 
 
 def check_syntax(module_path: str) -> ContractCheck:
@@ -42,6 +44,7 @@ def check_registry(workspace, name: str) -> ContractCheck:
 
 
 def check_shape(component, dummy_input, expected_shape: tuple, name: str = "shape") -> ContractCheck:
+    import torch
     try:
         component.eval()
         with torch.no_grad():
@@ -57,6 +60,7 @@ def check_shape(component, dummy_input, expected_shape: tuple, name: str = "shap
 
 
 def check_finite(component, dummy_input) -> ContractCheck:
+    import torch
     try:
         component.eval()
         with torch.no_grad():
@@ -70,6 +74,7 @@ def check_finite(component, dummy_input) -> ContractCheck:
 
 
 def check_smoke(component, dummy_input) -> ContractCheck:
+    import torch
     try:
         component.eval()
         with torch.no_grad():

@@ -1,0 +1,97 @@
+{
+  "attempt": 2,
+  "temperature": 0.3,
+  "fed_back": [
+    "形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"trend_linear_head(('B*C', 'H')) -> seasonal_linear_head(('B*C', 'L'))\"]",
+    "组件需要外部状态但分段表没声明: [\"dual_branch_sum(dual_branch_sum) 缺 consumes ['trend_pred', 'seasonal_pred']\"]"
+  ],
+  "response": {
+    "mappings": [
+      {
+        "segment": "series_decomposition",
+        "slot": "decomposition",
+        "component": "series_decomposition",
+        "contract": "(B,L,C)->(B,L,C)",
+        "op": null
+      },
+      {
+        "segment": "fold_to_channel_independent",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B,L,C)->(B*C,L)",
+        "op": [
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          },
+          {
+            "op": "reshape",
+            "shape": [
+              "B*C",
+              "L"
+            ]
+          }
+        ]
+      },
+      {
+        "segment": "trend_linear_head",
+        "slot": "output_head",
+        "component": "trend_linear_head",
+        "contract": "(B*C,L)->(B*C,H)",
+        "op": null,
+        "provides": [
+          "trend_pred"
+        ]
+      },
+      {
+        "segment": "seasonal_linear_head",
+        "slot": "output_head",
+        "component": "seasonal_linear_head",
+        "contract": "(B*C,L)->(B*C,H)",
+        "op": null,
+        "provides": [
+          "seasonal_pred"
+        ]
+      },
+      {
+        "segment": "dual_branch_sum",
+        "slot": "attention_fusion",
+        "component": "dual_branch_sum",
+        "contract": "(B*C,H)->(B*C,H)",
+        "op": null,
+        "consumes": [
+          "trend_pred",
+          "seasonal_pred"
+        ]
+      },
+      {
+        "segment": "unfold_to_output_layout",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B*C,H)->(B,H,C)",
+        "op": [
+          {
+            "op": "reshape",
+            "shape": [
+              "B",
+              "C",
+              "H"
+            ]
+          },
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

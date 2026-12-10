@@ -8,12 +8,12 @@
 | 阶段 | 论文对应 | 结果 |
 |---|---|---|
 | Decomposition Proposal | Eq. 3（Agentexp/Agentplan/评审迭代） | 4 个机制组件 + 3 段 glue |
-| Component Implementation | Eq. 4（Agentimp + 确定性契约检查） | 4/4 契约检查全过 |
+| Component Implementation | Eq. 4（Agentimp + 确定性检查） | 4/4 检查全过 |
 | Global Consolidation | Eq. 5（ExecCheck + 失败签名） | 0 失败签名，全部 verified |
 
 ## 2. 组件清单（component_manifest）
 
-| 组件 | 槽位 | role | 参数 | 权重映射 | 契约检查 |
+| 组件 | 槽位 | role | 参数 | 权重映射 | 确定性检查 |
 |---|---|---|---|---|---|
 | Normalization | normalization | implement-new | 0 | 无（无参数） | 6/6 |
 | Tokenization | embedding | implement-new | 2048 | patch_embedding.->tokenization. | 6/6 |
@@ -22,7 +22,7 @@
 
 ## 3. Forward 段 → 组件映射（forward_mappings）
 
-| order | forward 段 | 槽位 | 组件 | 契约 | 源码 |
+| order | forward 段 | 槽位 | 组件 | 张量形状约束 | 源码 |
 |---|---|---|---|---|---|
 | 0 | norm | normalization | Normalization | (B,L,C)->(B,L,C) | models/PatchTST.py:forecast L83-88 |
 | 1 | permute | glue | glue | (B,L,C)->(B,C,L) | models/PatchTST.py:forecast L91 |

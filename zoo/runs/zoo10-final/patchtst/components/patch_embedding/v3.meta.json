@@ -1,0 +1,21 @@
+{
+  "component": "patch_embedding",
+  "slot": "embedding",
+  "contract": "(B*C,L)->(B*C,Np,d)",
+  "reason": "修复",
+  "weight_map": {
+    "patch_embedding.value_embedding.weight": "patch_embedding.value_embedding.weight",
+    "patch_embedding.position_embedding.pe": "patch_embedding.position_embedding.pe"
+  },
+  "triggered_by": [
+    "确定性检查「shape_run」未通过：按声明输入 (28, 96) 前向失败：IndexError: tuple index out of range",
+    "forward 中 n_vars = x.shape[1] 在二维输入 (B*C, L) 下取到的是序列长度 L 而非通道数 C，语义错误（虽不影响输出形状，但返回值被丢弃，属误导性代码）",
+    "unfold 后 reshape 使用 (x.shape[0]*x.shape[1], x.shape[2], x.shape[3])，对二维输入 (B*C, L) 而言 x.shape[1] 是 patch 数 Np，因此展平维度为 (B*C*Np, patch_len, d_model) 的三维张量，而声明约束要求输出 (B*C, Np, d)，形状不一致",
+    "position_embedding 的 pe 形状为 (1, max_len, d_model)，与三维 x 相加时广播到 (B*C*Np, patch_len, d_model)，位置编码被错误地加到 patch_len 维度上，而非 patch 序列维度 Np",
+    "value_embedding 为 Linear(patch_len, d_model)，输入应为 (..., patch_len)，但代码传入的是三维张量，线性层作用于最后一维 patch_len 得到 (B*C*Np, patch_len, d_model)，未把 patch 维作为序列维，机制实现错误",
+    "state_dict key 对齐：value_embedding.weight 形状为 (d_model, patch_len)，与规划一致；position_embedding.pe 存在，但 pe 未按 max_len 与 Np 对齐使用，且 pe 注册为 (1, max_len, d_model) 与常见 (1, Np, d_model) 用法不符，存在形状/语义偏差",
+    "缺少对 padding 后长度与 stride 的整除/截断处理，unfold 可能产生与预期 Np 不符的 patch 数（规划未明确，但影响 (B*C, Np, d) 约束）",
+    "输入为 (B, C, L) 时 reshape 为 (B*C, L) 正确，但输出未还原为 (B, C, Np, d) 或声明形状，且返回的是三维而非声明的 (B*C, Np, d)"
+  ],
+  "version": 3
+}

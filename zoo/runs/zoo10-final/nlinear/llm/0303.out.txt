@@ -1,0 +1,1 @@
+{"concerns": ["组件通过 set_last() 注入窗口最后值，但规划未声明该外部注入接口；若上游未调用 set_last，forward 会抛 RuntimeError，机制依赖未在规划中体现的隐式契约", "self.last 作为普通属性保存张量，未注册为 buffer，若上游在 forward 前未显式注入或跨设备/跨 dtype 迁移时可能不一致；虽 state_dict 为空符合要求，但注入时机与生命周期缺乏规划依据", "forward 中 last 的 dim==2 分支实际不可达（set_last 已统一为 3 维），属冗余逻辑，不影响正确性但增加维护歧义", "未校验 last 与 x 的 dtype/device 一致性，x + last 可能因 dtype 提升或设备不匹配产生意外行为，规划未说明该约束"]}

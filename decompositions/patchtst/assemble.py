@@ -29,6 +29,8 @@ class AssembledModel(nn.Module):
         super().__init__()
         self.configs = configs
         self.forward_mappings = forward_mappings
+        # 跨段状态总线：{状态名: 值}，每段 forward 前重置
+        self._state: dict = {}
         # 组件实例挂成子模块（dict 名 = 组件名）
         for name, inst in instances.items():
             if inst is not None:
@@ -72,11 +74,27 @@ class AssembledModel(nn.Module):
         return x
 
     def forward(self, x):
+        self._state = {}          # 每次前向重置，避免上一个 batch 的统计量污染
         for m in self.forward_mappings:
             if m.component is not None:
-                out = self._component(m.component)(x)
+                inst = self._component(m.component)
+                # 注入：本段需要、由更早段提供的跨组件状态（如 norm 的 means/stdev）
+                for key in getattr(m, "consumes", None) or ():
+                    if key not in self._state:
+                        raise RuntimeError(
+                            f"段 '{m.segment}'（组件 {m.component}）需要状态 '{key}'，"
+                            f"但没有更早的段提供它")
+                    setattr(inst, key, self._state[key])
+                out = inst(x)
                 # 组件 forward 可能返回 tuple（如 (x, attns) / (x, n_vars)），取首个张量
                 x = out[0] if isinstance(out, tuple) else out
+                # 导出：本段产生的跨组件状态
+                for key in getattr(m, "provides", None) or ():
+                    if not hasattr(inst, key):
+                        raise RuntimeError(
+                            f"段 '{m.segment}'（组件 {m.component}）声明提供状态 '{key}'，"
+                            f"但实例上没有同名属性")
+                    self._state[key] = getattr(inst, key)
             else:
                 x = self._apply_glue(m.op or [], x)
         return x

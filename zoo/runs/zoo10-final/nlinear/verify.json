@@ -1,0 +1,10 @@
+{
+  "max_abs_diff": 0.0,
+  "max_rel_err": 0.0,
+  "shape_ok": true,
+  "pass": true,
+  "params_components": 2328,
+  "params_model": 2328,
+  "weights_loaded": 3,
+  "weights_total": 3
+}

@@ -1,0 +1,73 @@
+[
+  {
+    "segment": "channel_independence",
+    "slot": "channel_adaptation",
+    "component": "channel_independence",
+    "contract": "(B,L,C)->(B*C,L)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "unsqueeze_last_dim",
+    "slot": "glue",
+    "component": null,
+    "contract": "(B*C,L)->(B*C,L,1)",
+    "op": [
+      {
+        "op": "reshape",
+        "shape": [
+          "B*C",
+          "L",
+          1
+        ]
+      }
+    ],
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "gru_encoder",
+    "slot": "backbone",
+    "component": "gru_encoder",
+    "contract": "(B*C,L,1)->(B*C,L,32)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "last_timestep",
+    "slot": "glue",
+    "component": null,
+    "contract": "(B*C,L,32)->(B*C,32)",
+    "op": [
+      {
+        "op": "reshape",
+        "shape": [
+          "B*C",
+          -1
+        ]
+      }
+    ],
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "linear_head",
+    "slot": "output_head",
+    "component": "linear_head",
+    "contract": "(B*C,32)->(B*C,H)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "channel_restore",
+    "slot": "reverse_adaptation",
+    "component": "channel_restore",
+    "contract": "(B*C,H)->(B,H,C)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  }
+]

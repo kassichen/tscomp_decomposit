@@ -1,0 +1,21 @@
+{
+  "component": "variable_self_attention_encoder",
+  "slot": "backbone",
+  "contract": "(B,C,d)->(B,C,d)",
+  "reason": "首次生成",
+  "weight_map": {
+    "encoder.layers.0.self_attn.in_proj_weight": "encoder.layers.0.self_attn.in_proj_weight",
+    "encoder.layers.0.self_attn.in_proj_bias": "encoder.layers.0.self_attn.in_proj_bias",
+    "encoder.layers.0.self_attn.out_proj.weight": "encoder.layers.0.self_attn.out_proj.weight",
+    "encoder.layers.0.self_attn.out_proj.bias": "encoder.layers.0.self_attn.out_proj.bias",
+    "encoder.layers.0.linear1.weight": "encoder.layers.0.linear1.weight",
+    "encoder.layers.0.linear1.bias": "encoder.layers.0.linear1.bias",
+    "encoder.layers.0.linear2.weight": "encoder.layers.0.linear2.weight",
+    "encoder.layers.0.linear2.bias": "encoder.layers.0.linear2.bias",
+    "encoder.layers.0.norm1.weight": "encoder.layers.0.norm1.weight",
+    "encoder.layers.0.norm1.bias": "encoder.layers.0.norm1.bias",
+    "encoder.layers.0.norm2.weight": "encoder.layers.0.norm2.weight",
+    "encoder.layers.0.norm2.bias": "encoder.layers.0.norm2.bias"
+  },
+  "version": 1
+}

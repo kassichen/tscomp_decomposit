@@ -1,0 +1,13 @@
+{
+  "component": "gru_encoder",
+  "slot": "backbone",
+  "contract": "(B*C,L,1)->(B*C,1,32)",
+  "reason": "首次生成",
+  "weight_map": {
+    "gru.weight_ih_l0": "gru.weight_ih_l0",
+    "gru.weight_hh_l0": "gru.weight_hh_l0",
+    "gru.bias_ih_l0": "gru.bias_ih_l0",
+    "gru.bias_hh_l0": "gru.bias_hh_l0"
+  },
+  "version": 1
+}

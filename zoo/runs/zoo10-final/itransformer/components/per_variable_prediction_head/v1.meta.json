@@ -1,0 +1,11 @@
+{
+  "component": "per_variable_prediction_head",
+  "slot": "output_head",
+  "contract": "(B,C,d)->(B,H,C)",
+  "reason": "首次生成",
+  "weight_map": {
+    "head.weight": "head.weight",
+    "head.bias": "head.bias"
+  },
+  "version": 1
+}

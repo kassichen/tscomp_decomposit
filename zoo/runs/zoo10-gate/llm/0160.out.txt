@@ -1,0 +1,1 @@
+{"code": "import torch\nimport torch.nn as nn\n\n\nclass variable_position_encoding(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.pos = nn.Parameter(torch.randn(1, configs.enc_in, configs.d_model) * 0.02)\n\n    def forward(self, x):\n        return x + self.pos\n", "weight_map": {"pos": "pos"}}

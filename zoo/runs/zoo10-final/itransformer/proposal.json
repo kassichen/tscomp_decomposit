@@ -1,0 +1,70 @@
+{
+  "components": [
+    {
+      "name": "variable_embedding",
+      "slot": "embedding",
+      "role": "implement-new",
+      "contract": "(B,L,C)->(B,C,d)",
+      "mechanism": "将每个变量的整条 L 步历史序列作为 token，经 Linear(seq_len,d_model) 投影为 d 维变量表示",
+      "weight_keys": [
+        "embed.weight",
+        "embed.bias"
+      ],
+      "source_module": "embed"
+    },
+    {
+      "name": "variable_position_encoding",
+      "slot": "attention_fusion",
+      "role": "implement-new",
+      "contract": "(B,C,d)->(B,C,d)",
+      "mechanism": "可学习变量位置编码按变量位置加到嵌入上",
+      "weight_keys": [
+        "pos"
+      ],
+      "source_module": "pos"
+    },
+    {
+      "name": "inverted_transformer_encoder",
+      "slot": "backbone",
+      "role": "implement-new",
+      "contract": "(B,C,d)->(B,C,d)",
+      "mechanism": "在变量 token 之间做多头自注意力 + FFN + 残差/归一化，建模多变量相关性",
+      "weight_keys": [
+        "encoder.layers.0.self_attn.in_proj_weight",
+        "encoder.layers.0.self_attn.in_proj_bias",
+        "encoder.layers.0.self_attn.out_proj.weight",
+        "encoder.layers.0.self_attn.out_proj.bias",
+        "encoder.layers.0.linear1.weight",
+        "encoder.layers.0.linear1.bias",
+        "encoder.layers.0.linear2.weight",
+        "encoder.layers.0.linear2.bias",
+        "encoder.layers.0.norm1.weight",
+        "encoder.layers.0.norm1.bias",
+        "encoder.layers.0.norm2.weight",
+        "encoder.layers.0.norm2.bias"
+      ],
+      "source_module": "encoder"
+    },
+    {
+      "name": "per_variable_prediction_head",
+      "slot": "output_head",
+      "role": "implement-new",
+      "contract": "(B,C,d)->(B,H,C)",
+      "mechanism": "逐变量将 d 维表示映射为 H 步预测，并 permute 回 (B,H,C)",
+      "weight_keys": [
+        "head.weight",
+        "head.bias"
+      ],
+      "source_module": "head"
+    }
+  ],
+  "glue": [
+    "permute(0,2,1) 将输入 (B,L,C) 转为 (B,C,L) 以做变量级 token 化",
+    "permute(0,2,1) 将预测头输出 (B,C,H) 转回 (B,H,C)"
+  ],
+  "notes": [
+    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+  ],
+  "weight_coverage": 17,
+  "weight_total": 17
+}

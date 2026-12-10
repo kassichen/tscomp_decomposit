@@ -1,0 +1,8 @@
+{
+  "component": "denorm",
+  "slot": "reverse_norm",
+  "contract": "(B,H,C)->(B,H,C)",
+  "reason": "首次生成",
+  "weight_map": {},
+  "version": 1
+}

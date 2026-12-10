@@ -1,0 +1,14 @@
+{
+  "component": "series_decomposition",
+  "slot": "decomposition",
+  "contract": "(B,L,C)->(B,L,C)",
+  "reason": "修复",
+  "weight_map": {},
+  "triggered_by": [
+    "MovingAvg 的偶数 kernel_size 处理不完整：注释声称会裁剪回 L，但实际代码是 placeholder no-op（`if x.size(1) > x.size(1) - 0: pass`），未做任何裁剪。当 kernel_size 为偶数时，pad=(k-1)//2 使补齐后长度为 L+2*pad = L+k-2，AvgPool1d 输出长度为 L+k-1，比输入多 1，导致 trend/seasonal 形状为 (B,L+1,C)，违反 (B,L,C)->(B,L,C) 形状约束，且 x - trend 会广播失败或产生错误结果。",
+    "偶数 kernel 时边缘补齐不对称（前后各 pad=(k-1)//2），与 official series_decomp 的对称补齐（front/end 各 (k-1)//2，偶数时 end 多 1）不完全一致，即使补上裁剪，偶数 kernel 下趋势对齐也会偏移。",
+    "kernel_size 从 configs.kernel_size 读取，但未校验其存在性或为奇数；若配置缺失或为偶数会直接触发上述形状问题，缺少防御。",
+    "state_dict 对齐：MovingAvg 内含 nn.AvgPool1d，无参数，故无 weight_keys 冲突；但若规划期望无参数或特定命名，此处未声明/校验，需确认 configs 属性名 kernel_size 与规划一致。"
+  ],
+  "version": 3
+}

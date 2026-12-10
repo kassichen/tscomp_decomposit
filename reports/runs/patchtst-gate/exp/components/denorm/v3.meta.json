@@ -1,0 +1,14 @@
+{
+  "component": "denorm",
+  "slot": "reverse_norm",
+  "contract": "(B,H,C)->(B,H,C)",
+  "reason": "修复",
+  "weight_map": {},
+  "triggered_by": [
+    "state_dict 对齐问题：规划要求对齐的 state_dict key 列表为空，但代码将 means/stdev 注册为 persistent buffer，导致 state_dict 中出现 'means'/'stdev' 键（且初始为 None 时可能引发保存/加载异常），与空 weight_keys 不一致",
+    "机制实现存在隐患：forward 中直接读取 self.means/self.stdev，若上游未通过 set_stats 赋值则静默透传（返回未还原量纲的预测），可能掩盖归一化统计未传递的错误，建议至少给出显式告警或断言",
+    "统计量形状支持 [B,H,C] 的逐时间步还原，但规划描述为“用实例归一化保存的均值方差还原预测量纲”，通常实例归一化统计为 [B,1,C] 或 [B,C]；对 [B,H,C] 的额外支持超出规划范围，且当 H 与 pred_len 不等时会抛错，行为边界未在规划中定义",
+    "register_buffer('means', None) 在部分 PyTorch 版本中对 None buffer 的 state_dict 持久化行为不一致，可能导致 load_state_dict 严格模式下报 unexpected/missing key，与空 weight_keys 的约束冲突"
+  ],
+  "version": 3
+}

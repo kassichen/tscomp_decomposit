@@ -1,0 +1,12 @@
+{
+  "component": "reverse_channel",
+  "slot": "reverse_adaptation",
+  "contract": "(B*C,H)->(B,H,C)",
+  "reason": "修复",
+  "weight_map": {},
+  "triggered_by": [
+    "确定性检查「import」未通过：module '_comp' has no attribute 'reverse_channel'",
+    "确定性检查「shape_run」未通过：reverse_channel 未注册（类名与组件名不一致？）"
+  ],
+  "version": 2
+}

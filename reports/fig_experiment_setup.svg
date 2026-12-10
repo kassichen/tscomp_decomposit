@@ -1,0 +1,54 @@
+<svg viewBox="0 0 680 470" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <defs>
+    <marker id="arrowhead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="30" font-size="14" font-weight="500" fill="#1f2328">两条对照线</text>
+
+  <g>
+    <rect x="40" y="50" width="280" height="64" rx="10" fill="#eaf2fd" stroke="#3b82f6" stroke-width="1"/>
+    <text x="180" y="74" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#1d4ed8">参考拆解（人工组件）</text>
+    <text x="180" y="94" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#1d4ed8">人工组件 + 装配分段表 + 权重映射</text>
+  </g>
+
+  <g>
+    <rect x="360" y="50" width="280" height="64" rx="10" fill="#f3eefc" stroke="#8b5cf6" stroke-width="1"/>
+    <text x="500" y="74" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#6d28d9">LLM 拆解（真实 DeepSeek）</text>
+    <text x="500" y="94" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#6d28d9">阶段一提案 → 阶段二组件 + 分段表</text>
+  </g>
+
+  <line x1="180" y1="114" x2="180" y2="168" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+  <line x1="500" y1="114" x2="500" y2="168" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+  <line x1="180" y1="140" x2="480" y2="140" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+
+  <g>
+    <rect x="150" y="180" width="380" height="56" rx="10" fill="#e6f7f1" stroke="#14b8a6" stroke-width="1"/>
+    <text x="340" y="200" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#0f766e">同一套装配器（zoo/runner.py）</text>
+    <text x="340" y="220" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#0f766e">灌原模型权重，逐位对齐参数</text>
+  </g>
+
+  <line x1="340" y1="236" x2="340" y2="298" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+
+  <g>
+    <rect x="150" y="300" width="380" height="56" rx="10" fill="#fef6e0" stroke="#f59e0b" stroke-width="1"/>
+    <text x="340" y="320" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#92400e">同一份判据：端到端 allclose</text>
+    <text x="340" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#92400e">maxΔ 与 atol=1e-5 / rtol=1e-4</text>
+  </g>
+
+  <line x1="340" y1="356" x2="185" y2="388" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+  <line x1="340" y1="356" x2="495" y2="388" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+
+  <g>
+    <rect x="40" y="390" width="290" height="60" rx="10" fill="#e8f7ee" stroke="#22c55e" stroke-width="1"/>
+    <text x="185" y="412" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#15803d">按声明形状跑一遍（阶段二）</text>
+    <text x="185" y="432" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#15803d">示例输入张量真跑 forward，比输出形状</text>
+  </g>
+
+  <g>
+    <rect x="350" y="390" width="290" height="60" rx="10" fill="#e8f7ee" stroke="#22c55e" stroke-width="1"/>
+    <text x="495" y="412" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="500" fill="#15803d">全过程记录</text>
+    <text x="495" y="432" text-anchor="middle" dominant-baseline="central" font-size="12" fill="#15803d">每版代码 + 每次 LLM 往返 + 每轮分段表</text>
+  </g>
+</svg>

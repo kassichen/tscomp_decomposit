@@ -41,8 +41,8 @@ def build_proposal() -> Proposal:
                 slot="normalization",
                 role="implement-new",
                 source="models/PatchTST.py:Model.forecast L83-88 (norm) / L109-112 (denorm)",
-                contract="(B,L,C)->(B,L,C)  +  reverse (B,H,C)->(B,H,C)",
-                mechanism="RevIN 无 affine：减均值、除 sqrt(var+1e-5)",
+                contract="(B,L,C)->(B,L,C)",
+                mechanism="RevIN 无 affine：减均值、除 sqrt(var+1e-5)；反向（B,H,C)->(B,H,C) 乘 stdev 加 means",
             ),
             ProposedComponent(
                 name="Tokenization",

@@ -13,7 +13,7 @@
 
 ## 阶段二 Component Implementation
 
-| 组件 | 参数数 | 契约检查 | 结果 |
+| 组件 | 参数数 | 确定性检查 | 结果 |
 |---|---|---|---|
 | Normalization | 0 | 3/3 | PASS |
 | Tokenization | 0 | 3/3 | PASS |

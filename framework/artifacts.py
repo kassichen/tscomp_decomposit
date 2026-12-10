@@ -1,4 +1,4 @@
-"""三阶段流水线之间的数据契约（与论文 Algorithm 1 对应）。
+"""三阶段流水线之间传递的数据结构（与论文 Algorithm 1 对应）。
 
 数据流总览（谁产出、谁消费）：
   阶段一 Proposal     : Evidence ─Agentplan→ Proposal ─contains→ ProposedComponent ×N
@@ -30,7 +30,7 @@ class Evidence:
 
 @dataclass
 class ProposedComponent:
-    """阶段一「产出」：Agentplan 产出的单个组件边界声明。
+    """阶段一「产出」：Agentplan 产出的单个组件声明（名字、槽位、输入输出形状、机制）。
 
     阶段二 Candidate.spec 引用它（实现记录指向声明，不改动声明本身）。
     """
@@ -38,7 +38,7 @@ class ProposedComponent:
     slot: str            # 槽位（见 slots.py）
     role: str            # "implement-new" | "reuse"
     source: str          # 原模型代码位置 / 子模块
-    contract: str        # 张量契约（组件 I/O 边界）
+    contract: str        # 张量形状约束：输入形状 -> 输出形状，如 "(B,L,C)->(B*C,L)"
     mechanism: str       # 机制说明
     implement_new: bool = True
     weight_keys: list[str] = field(default_factory=list)  # 实验组：该组件拥有的 state_dict keys
@@ -53,8 +53,23 @@ class Proposal:
     """
     model: str
     components: list[ProposedComponent] = field(default_factory=list)
-    glue: list[str] = field(default_factory=list)          # 明确不拆成组件的胶水段
+    glue: list[str] = field(default_factory=list)          # 不拆成组件、只做 reshape/permute 等纯形状变换的段
     granularity_notes: list[str] = field(default_factory=list)
+
+    def __str__(self) -> str:
+        """给 LLM 看的组件清单：一行一个组件，形状约束原样列出。
+
+        默认的 dataclass repr 会把 mechanism/source/weight_keys 全塞进一行括号里，
+        阶段二生成分段表时 LLM 容易看串行、把组件声明的输入形状改写掉；
+        这里只保留「名字 / 槽位 / 形状约束 / 权重个数」，并显式声明形状不可改。
+        """
+        lines = [f"模型：{self.model}", "组件清单（name | slot | 张量形状约束 | 权重 key 数）："]
+        for c in self.components:
+            n_keys = len(c.weight_keys or [])
+            lines.append(f"- {c.name} | {c.slot} | {c.contract or '(未声明)'} | {n_keys}")
+        if self.glue:
+            lines.append("只做纯形状变换的段（glue）：" + "、".join(self.glue))
+        return "\n".join(lines)
 
 
 @dataclass
@@ -66,9 +81,13 @@ class ForwardMapping:
     segment: str                 # forward 段名（norm / permute / embedding / ...）
     slot: str                    # 功能槽位，glue 时为 "glue"
     component: str | None        # 组件名；glue 时为 None
-    contract: str = ""           # 张量契约
+    contract: str = ""           # 张量形状约束：本段输入形状 -> 输出形状
     op: list[dict] | None = None  # glue 段的可执行操作列表；组件段为 None
     # 如 [{"op":"permute","dims":[0,2,1]}] 或 [{"op":"reshape","shape":["B","C","Np","d"]}]
+    # 跨段状态（如 norm 产出 means/stdev、denorm 消费它们）：
+    # 装配器按名把「产出方实例的同名属性」交接给「消费方实例的同名属性」。
+    provides: list[str] = field(default_factory=list)   # 本段产出、供后续段消费的状态名
+    consumes: list[str] = field(default_factory=list)   # 本段需要、由更早段提供的状态名
 
 
 @dataclass
@@ -77,9 +96,12 @@ class ContractCheck:
 
     contract_checks() 逐个填充，all_checks_passed 决定是否进 repair 循环。
     """
-    name: str            # 检查名：syntax / import / registry / contract / shape / finite / smoke
+    name: str            # 检查名：syntax / import / registry / shape_run / fwm_* / contract / finite
     passed: bool
     detail: str = ""
+    # 跳过 = 检查本身无从判定（例如形状门遇到需要外部状态的组件）。
+    # 跳过不计为失败，但必须显式记录：否则「全绿」会把「没查」说成「查过了」。
+    skipped: bool = False
 
 
 @dataclass

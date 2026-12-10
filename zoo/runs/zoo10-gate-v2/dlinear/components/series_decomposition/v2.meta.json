@@ -1,0 +1,13 @@
+{
+  "component": "series_decomposition",
+  "slot": "decomposition",
+  "contract": "(B,L,C)->(B,L,C)",
+  "reason": "修复",
+  "weight_map": {},
+  "triggered_by": [
+    "规划要求输出季节分量（原序列减趋势），但 forward 只返回 trend，seasonal 被存到 self.seasonal 属性而非作为输出返回，与规划的机制描述不一致",
+    "MovingAvg 的 padding 逻辑假设 kernel_size 为奇数：pad=(kernel_size-1)//2，当 kernel_size 为偶数时输出长度会变为 L+1，破坏 (B,L,C)->(B,L,C) 的形状约束",
+    "self.seasonal 作为实例属性在 forward 中赋值，会在 batch 间共享/覆盖，且不是标准的状态交接机制，存在并发与状态污染风险"
+  ],
+  "version": 2
+}

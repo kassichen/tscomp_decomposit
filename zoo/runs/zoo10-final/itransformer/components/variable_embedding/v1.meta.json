@@ -1,0 +1,11 @@
+{
+  "component": "variable_embedding",
+  "slot": "embedding",
+  "contract": "(B,L,C)->(B,C,d)",
+  "reason": "首次生成",
+  "weight_map": {
+    "embed.weight": "embed.weight",
+    "embed.bias": "embed.bias"
+  },
+  "version": 1
+}

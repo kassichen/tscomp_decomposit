@@ -1,0 +1,102 @@
+{
+  "model": "PatchTST",
+  "components": [
+    {
+      "name": "InstanceNorm",
+      "slot": "normalization",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:PatchTST.forward (RevIN 风格手工统计)",
+      "contract": "(B,L,C)->(B,L,C)",
+      "mechanism": "按时间维求均值方差对输入去均值并缩放",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": null
+    },
+    {
+      "name": "ChannelIndependence",
+      "slot": "channel_adaptation",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:PatchTST.forward (transpose+reshape 展平)",
+      "contract": "(B,L,C)->(B*C,L)",
+      "mechanism": "转置为 [B,C,L] 后按变量展平为 batch*nvars 独立处理",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": null
+    },
+    {
+      "name": "PatchEmbedding",
+      "slot": "embedding",
+      "role": "implement-new",
+      "source": "layers/Embed.py:PatchEmbedding.forward",
+      "contract": "(B,L)->(B,patch_num,d_model)",
+      "mechanism": "ReplicationPad1d 填充后 unfold 切分 patch，线性投影到 d_model 并加正弦位置编码与 dropout",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": "patch_embedding"
+    },
+    {
+      "name": "TransformerEncoder",
+      "slot": "backbone",
+      "role": "implement-new",
+      "source": "layers/Transformer_EncDec.py:Encoder.forward",
+      "contract": "(B,patch_num,d_model)->(B,patch_num,d_model)",
+      "mechanism": "多层 EncoderLayer 含多头 FullAttention 自注意力+残差+LayerNorm+Conv1d FFN",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": "encoder"
+    },
+    {
+      "name": "EncoderBatchNorm",
+      "slot": "attention_fusion",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:PatchTST.forward (Transpose+BatchNorm1d+Transpose)",
+      "contract": "(B,patch_num,d_model)->(B,patch_num,d_model)",
+      "mechanism": "编码器输出经转置后 BatchNorm1d 归一化再转置回",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": null
+    },
+    {
+      "name": "FlattenHead",
+      "slot": "output_head",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:FlattenHead.forward",
+      "contract": "(B,patch_num,d_model)->(B,H)",
+      "mechanism": "Flatten 后线性映射到 pred_len 并 dropout 输出各变量预测",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": "head"
+    },
+    {
+      "name": "ReverseInstanceNorm",
+      "slot": "reverse_norm",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:PatchTST.forward (反归一化)",
+      "contract": "(B,H,C)->(B,H,C)",
+      "mechanism": "用输入均值方差对预测反标准化",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": null
+    },
+    {
+      "name": "ChannelDependence",
+      "slot": "reverse_adaptation",
+      "role": "implement-new",
+      "source": "models/PatchTST.py:PatchTST.forward (reshape 回 [B,C,H] 再转置)",
+      "contract": "(B*C,H)->(B,H,C)",
+      "mechanism": "将通道独立预测结果还原为通道维张量",
+      "implement_new": true,
+      "weight_keys": [],
+      "source_module": null
+    }
+  ],
+  "glue": [
+    "forward 中按 task_name 分发 forecast/imputation/anomaly_detection/classification 分支",
+    "imputation 分支用 mask 统计均值方差并 masked_fill 置零缺失值",
+    "分类头 Flatten+Dropout+Linear(head_nf*enc_in,num_class) 为独立任务分支，未纳入预测主链",
+    "各组件间的 permute/reshape/transpose 张量变换"
+  ],
+  "granularity_notes": [
+    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 胶水拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+  ]
+}

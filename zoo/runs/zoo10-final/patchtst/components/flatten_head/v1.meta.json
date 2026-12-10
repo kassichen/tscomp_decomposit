@@ -1,0 +1,11 @@
+{
+  "component": "flatten_head",
+  "slot": "output_head",
+  "contract": "(B*C,Np,d)->(B*C,H)",
+  "reason": "首次生成",
+  "weight_map": {
+    "head.linear.weight": "head.linear.weight",
+    "head.linear.bias": "head.linear.bias"
+  },
+  "version": 1
+}

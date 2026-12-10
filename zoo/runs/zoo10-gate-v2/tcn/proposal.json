@@ -1,0 +1,39 @@
+{
+  "components": [
+    {
+      "name": "dilated_conv_block",
+      "slot": "backbone",
+      "role": "implement-new",
+      "contract": "(B,C,L)->(B,C,L)",
+      "mechanism": "两层逐通道深度可分离膨胀卷积（dilation=2 与 1）各接 GELU，保持序列长度",
+      "weight_keys": [
+        "conv1.weight",
+        "conv1.bias",
+        "conv2.weight",
+        "conv2.bias"
+      ],
+      "source_module": "conv1/conv2"
+    },
+    {
+      "name": "linear_output_head",
+      "slot": "output_head",
+      "role": "implement-new",
+      "contract": "(B,C,L)->(B,H,C)",
+      "mechanism": "在时间维上逐通道线性映射 seq_len 到 pred_len",
+      "weight_keys": [
+        "head.weight",
+        "head.bias"
+      ],
+      "source_module": "head"
+    }
+  ],
+  "glue": [
+    "permute (B,L,C)->(B,C,L) 以适配 Conv1d",
+    "permute (B,C,L)->(B,L,C) 以适配 Linear 输出头"
+  ],
+  "notes": [
+    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+  ],
+  "weight_coverage": 6,
+  "weight_total": 6
+}

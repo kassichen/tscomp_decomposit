@@ -11,7 +11,7 @@
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp-mock/Normalization.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp-mock\\Normalization.py 语法通过"
         },
         {
           "name": "import",
@@ -32,7 +32,7 @@
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp-mock/Tokenization.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp-mock\\Tokenization.py 语法通过"
         },
         {
           "name": "import",
@@ -53,7 +53,7 @@
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp-mock/Backbone.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp-mock\\Backbone.py 语法通过"
         },
         {
           "name": "import",
@@ -74,7 +74,7 @@
         {
           "name": "syntax",
           "passed": true,
-          "detail": "/newdata/wangyuxuan/TSCOMP_decomposer/decompositions/patchtst/generated_components/exp-mock/OutputHead.py 语法通过"
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp-mock\\OutputHead.py 语法通过"
         },
         {
           "name": "import",
@@ -106,6 +106,16 @@
       "detail": "glue 段无组件"
     },
     {
+      "name": "fwm_glue_op",
+      "passed": true,
+      "detail": "glue 全部是纯形状变换"
+    },
+    {
+      "name": "fwm_glue_shape",
+      "passed": true,
+      "detail": "glue 的 op 与声明形状一致"
+    },
+    {
       "name": "fwm_coverage",
       "passed": true,
       "detail": "全部组件已映射"
@@ -113,7 +123,34 @@
     {
       "name": "fwm_contract_chain",
       "passed": true,
-      "detail": "契约全部衔接"
+      "detail": "相邻段形状全部衔接"
+    },
+    {
+      "name": "fwm_boundary",
+      "passed": true,
+      "detail": "装配链首末形状为 (B,L,C) -> (B,H,C)"
+    },
+    {
+      "name": "fwm_component_contract",
+      "passed": true,
+      "detail": "4 个组件的形状与提案一致"
+    },
+    {
+      "name": "fwm_state",
+      "passed": true,
+      "detail": "跨段状态闭合"
+    },
+    {
+      "name": "fwm_state_declared",
+      "passed": true,
+      "detail": "无组件需要外部状态"
     }
-  ]
+  ],
+  "usage": {
+    "calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "cache_hit_tokens": 0,
+    "cache_miss_tokens": 0
+  }
 }

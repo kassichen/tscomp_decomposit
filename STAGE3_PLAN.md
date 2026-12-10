@@ -31,7 +31,7 @@ proposal.weight_keys ──align──▶ mapping ──load_weights──▶ f_
 
 ### 3. 装配（新增 assemble.py）
 - 类 `AssembledModel(nn.Module)`：
-  - `__init__(instances, forward_mappings, configs)`：组件挂成子模块，保存配方
+  - `__init__(instances, forward_mappings, configs)`：组件挂成子模块，保存装配分段表
   - `forward(x)`：按 forwardMappings 顺序，组件段调组件、glue 段执行 op
   - `_apply_glue(op_list, x)`：执行 permute/reshape（reshape 符号 dims 用 configs 解析）
 - `assemble(instances, forward_mappings, configs) -> AssembledModel`

@@ -1,0 +1,47 @@
+[
+  {
+    "segment": "input_permute",
+    "slot": "glue",
+    "component": null,
+    "contract": "(B,L,C)->(B,C,L)",
+    "op": [
+      {
+        "op": "permute",
+        "dims": [
+          0,
+          2,
+          1
+        ]
+      }
+    ],
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "dilated_depthwise_conv1",
+    "slot": "backbone",
+    "component": "dilated_depthwise_conv1",
+    "contract": "(B,C,L)->(B,C,L)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "dilated_depthwise_conv2",
+    "slot": "backbone",
+    "component": "dilated_depthwise_conv2",
+    "contract": "(B,C,L)->(B,C,L)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  },
+  {
+    "segment": "linear_output_head",
+    "slot": "output_head",
+    "component": "linear_output_head",
+    "contract": "(B,C,L)->(B,H,C)",
+    "op": null,
+    "provides": [],
+    "consumes": []
+  }
+]

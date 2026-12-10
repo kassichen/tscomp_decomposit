@@ -1,0 +1,18 @@
+# ---- 本机配置 / 密钥（不要提交）----
+llm_config.json
+.env
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- 系统 ----
+.DS_Store
+Thumbs.db
+.baseline_exp/
+
+# ---- WorkBuddy 本地数据（不提交）----
+.workbuddy/

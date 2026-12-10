@@ -1,0 +1,1 @@
+{"code": "import torch\nimport torch.nn as nn\n\n\nclass branch_sum(nn.Module):\n    \"\"\"(B,H,C) -> (B,H,C)：趋势与季节两路预测逐元素相加融合。\"\"\"\n\n    def __init__(self, configs):\n        super().__init__()\n        self.trend_pred = None\n        self.seasonal_pred = None\n\n    def forward(self, x):\n        return self.trend_pred + self.seasonal_pred\n", "weight_map": {}}

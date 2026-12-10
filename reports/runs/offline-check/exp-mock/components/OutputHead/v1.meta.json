@@ -1,0 +1,8 @@
+{
+  "component": "OutputHead",
+  "slot": "output_head",
+  "contract": "(B,C,d,Np)->(B,C,H)",
+  "reason": "首次生成",
+  "weight_map": {},
+  "version": 1
+}

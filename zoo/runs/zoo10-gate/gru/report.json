@@ -1,0 +1,381 @@
+{
+  "model": "GRU",
+  "key": "gru",
+  "stage": "done",
+  "error": "",
+  "proposal": {
+    "components": [
+      {
+        "name": "channel_independent_encoder",
+        "slot": "channel_adaptation",
+        "role": "implement-new",
+        "contract": "(B,L,C)->(B*C,L)",
+        "mechanism": "将通道维折入 batch，使每个变量独立建模",
+        "weight_keys": [],
+        "source_module": null
+      },
+      {
+        "name": "gru_encoder",
+        "slot": "backbone",
+        "role": "implement-new",
+        "contract": "(B*C,L,1)->(B*C,1,32)",
+        "mechanism": "单层 GRU 逐时间步编码序列并取末步隐状态",
+        "weight_keys": [
+          "gru.weight_ih_l0",
+          "gru.weight_hh_l0",
+          "gru.bias_ih_l0",
+          "gru.bias_hh_l0"
+        ],
+        "source_module": "gru"
+      },
+      {
+        "name": "linear_prediction_head",
+        "slot": "output_head",
+        "role": "implement-new",
+        "contract": "(B*C,32)->(B*C,H)",
+        "mechanism": "线性层将末步隐状态映射为预测长度",
+        "weight_keys": [
+          "head.weight",
+          "head.bias"
+        ],
+        "source_module": "head"
+      },
+      {
+        "name": "channel_restore",
+        "slot": "reverse_adaptation",
+        "role": "implement-new",
+        "contract": "(B*C,H)->(B,H,C)",
+        "mechanism": "将折入 batch 的通道维展开回 (B,H,C)",
+        "weight_keys": [],
+        "source_module": null
+      }
+    ],
+    "glue": [
+      "输入 (B,L,C) 经 permute(0,2,1) 与 reshape 变为 (B*C,L,1)",
+      "GRU 输出 out[:, -1, :] 取末步隐状态",
+      "预测 (B*C,H) 经 reshape 为 (B,C,H) 再 permute(0,2,1) 为 (B,H,C)"
+    ],
+    "notes": [
+      "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+    ],
+    "weight_coverage": 6,
+    "weight_total": 6
+  },
+  "components": [
+    {
+      "name": "channel_independent_encoder",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\gru\\channel_independent_encoder.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "channel_independent_encoder 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "channel_independent_encoder 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 96, 7) -> (28, 96) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 0
+    },
+    {
+      "name": "gru_encoder",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\gru\\gru_encoder.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "gru_encoder 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "gru_encoder 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 96, 1) -> (28, 1, 32) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 4,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 4
+    },
+    {
+      "name": "linear_prediction_head",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\gru\\linear_prediction_head.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "linear_prediction_head 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "linear_prediction_head 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 32) -> (28, 24) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 2,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 2
+    },
+    {
+      "name": "channel_restore",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\gru\\channel_restore.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "channel_restore 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "channel_restore 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 24) -> (4, 24, 7) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 0
+    }
+  ],
+  "fwm": [
+    {
+      "segment": "channel_independent_encoder",
+      "slot": "channel_adaptation",
+      "component": "channel_independent_encoder",
+      "contract": "(B,L,C)->(B*C,L)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "channel_fold_unsqueeze",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B*C,L)->(B*C,L,1)",
+      "op": [
+        {
+          "op": "reshape",
+          "shape": [
+            "B*C",
+            "L",
+            1
+          ]
+        }
+      ],
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "gru_encoder",
+      "slot": "backbone",
+      "component": "gru_encoder",
+      "contract": "(B*C,L,1)->(B*C,1,32)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "last_step_squeeze",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B*C,1,32)->(B*C,32)",
+      "op": [
+        {
+          "op": "reshape",
+          "shape": [
+            "B*C",
+            32
+          ]
+        }
+      ],
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "linear_prediction_head",
+      "slot": "output_head",
+      "component": "linear_prediction_head",
+      "contract": "(B*C,32)->(B*C,H)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "channel_restore",
+      "slot": "reverse_adaptation",
+      "component": "channel_restore",
+      "contract": "(B*C,H)->(B,H,C)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    }
+  ],
+  "checks": [
+    {
+      "name": "fwm_slot",
+      "passed": true,
+      "detail": "全部槽位合法"
+    },
+    {
+      "name": "fwm_component",
+      "passed": true,
+      "detail": "组件引用全部在提案内"
+    },
+    {
+      "name": "fwm_glue",
+      "passed": true,
+      "detail": "glue 段无组件"
+    },
+    {
+      "name": "fwm_glue_op",
+      "passed": true,
+      "detail": "glue 全部是纯形状变换"
+    },
+    {
+      "name": "fwm_glue_shape",
+      "passed": true,
+      "detail": "glue 的 op 与声明形状一致"
+    },
+    {
+      "name": "fwm_coverage",
+      "passed": true,
+      "detail": "全部组件已映射"
+    },
+    {
+      "name": "fwm_contract_chain",
+      "passed": true,
+      "detail": "相邻段形状全部衔接"
+    },
+    {
+      "name": "fwm_boundary",
+      "passed": true,
+      "detail": "装配链首末形状为 (B,L,C) -> (B,H,C)"
+    },
+    {
+      "name": "fwm_component_contract",
+      "passed": true,
+      "detail": "4 个组件的形状与提案一致"
+    },
+    {
+      "name": "fwm_state",
+      "passed": true,
+      "detail": "跨段状态闭合"
+    }
+  ],
+  "verify": {
+    "max_abs_diff": 0.0,
+    "max_rel_err": 0.0,
+    "shape_ok": true,
+    "pass": true,
+    "params_components": 4152,
+    "params_model": 4152,
+    "weights_loaded": 4,
+    "weights_total": 4
+  },
+  "usage": {
+    "calls": 15,
+    "prompt_tokens": 13308,
+    "completion_tokens": 3000,
+    "cache_hit_tokens": 6784,
+    "cache_miss_tokens": 6524
+  },
+  "run_id": "zoo10-gate",
+  "shape_gate": {
+    "ok": 4,
+    "failed": 0,
+    "skipped": 0,
+    "details": [
+      {
+        "component": "channel_independent_encoder",
+        "passed": true,
+        "skipped": false,
+        "detail": "(4, 96, 7) -> (28, 96) 前向形状一致"
+      },
+      {
+        "component": "gru_encoder",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 96, 1) -> (28, 1, 32) 前向形状一致"
+      },
+      {
+        "component": "linear_prediction_head",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 32) -> (28, 24) 前向形状一致"
+      },
+      {
+        "component": "channel_restore",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 24) -> (4, 24, 7) 前向形状一致"
+      }
+    ]
+  },
+  "seconds": 13.1
+}

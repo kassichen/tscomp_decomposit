@@ -1,0 +1,1 @@
+{"model": "NLINEAR", "source_files": ["zoo/models/nlinear.py"], "mechanisms": ["最后值平移去趋势：用 x[:, -1:, :].detach() 减去窗口最后一步的值，使输入变为相对增量", "逐通道线性映射：nn.Linear(seq_len, pred_len) 在 permute(0,2,1) 后对每个通道独立做时间维线性预测", "最后值回加：预测结果 permute 回 (B,H,C) 后加回 seq_last，恢复原始量纲"], "notes": "去趋势与回加均由 forward 中的张量算子实现而非独立模块；detach 使平移项不参与梯度；线性层跨通道共享权重，通道独立性由 permute 实现。"}

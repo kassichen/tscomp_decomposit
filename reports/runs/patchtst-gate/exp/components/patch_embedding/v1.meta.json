@@ -1,0 +1,11 @@
+{
+  "component": "patch_embedding",
+  "slot": "embedding",
+  "contract": "(B*C,L)->(B*C,Np,d)",
+  "reason": "首次生成",
+  "weight_map": {
+    "patch_embedding.value_embedding.weight": "value_embedding.weight",
+    "patch_embedding.position_embedding.pe": "position_embedding.pe"
+  },
+  "version": 1
+}

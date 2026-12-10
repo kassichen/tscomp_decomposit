@@ -1,0 +1,42 @@
+{
+  "ChannelDependence": {
+    "params": 0,
+    "ok": true,
+    "error": ""
+  },
+  "ChannelIndependence": {
+    "params": 0,
+    "ok": true,
+    "error": ""
+  },
+  "EncoderBatchNorm": {
+    "params": 256,
+    "ok": true,
+    "error": ""
+  },
+  "FlattenHead": {
+    "params": 147552,
+    "ok": true,
+    "error": ""
+  },
+  "InstanceNorm": {
+    "params": 0,
+    "ok": true,
+    "error": ""
+  },
+  "PatchEmbedding": {
+    "params": 2048,
+    "ok": true,
+    "error": ""
+  },
+  "ReverseInstanceNorm": {
+    "params": 0,
+    "ok": true,
+    "error": ""
+  },
+  "TransformerEncoder": {
+    "params": 264960,
+    "ok": true,
+    "error": ""
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "component": "trend_linear_head",
+  "slot": "output_head",
+  "contract": "(B*C,L)->(B*C,H)",
+  "reason": "首次生成",
+  "weight_map": {
+    "linear_trend.weight": "linear_trend.weight",
+    "linear_trend.bias": "linear_trend.bias"
+  },
+  "version": 1
+}

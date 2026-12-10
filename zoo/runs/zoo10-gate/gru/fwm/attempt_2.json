@@ -1,0 +1,70 @@
+{
+  "attempt": 2,
+  "temperature": 0.3,
+  "fed_back": [
+    "形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"channel_independent_encoder(('B*C', 'L')) -> gru_encoder(('B*C', 'L', '1'))\"]"
+  ],
+  "response": {
+    "mappings": [
+      {
+        "segment": "channel_independent_encoder",
+        "slot": "channel_adaptation",
+        "component": "channel_independent_encoder",
+        "contract": "(B,L,C)->(B*C,L)",
+        "op": null
+      },
+      {
+        "segment": "channel_fold_unsqueeze",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B*C,L)->(B*C,L,1)",
+        "op": [
+          {
+            "op": "reshape",
+            "shape": [
+              "B*C",
+              "L",
+              1
+            ]
+          }
+        ]
+      },
+      {
+        "segment": "gru_encoder",
+        "slot": "backbone",
+        "component": "gru_encoder",
+        "contract": "(B*C,L,1)->(B*C,1,32)",
+        "op": null
+      },
+      {
+        "segment": "last_step_squeeze",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B*C,1,32)->(B*C,32)",
+        "op": [
+          {
+            "op": "reshape",
+            "shape": [
+              "B*C",
+              32
+            ]
+          }
+        ]
+      },
+      {
+        "segment": "linear_prediction_head",
+        "slot": "output_head",
+        "component": "linear_prediction_head",
+        "contract": "(B*C,32)->(B*C,H)",
+        "op": null
+      },
+      {
+        "segment": "channel_restore",
+        "slot": "reverse_adaptation",
+        "component": "channel_restore",
+        "contract": "(B*C,H)->(B,H,C)",
+        "op": null
+      }
+    ]
+  }
+}

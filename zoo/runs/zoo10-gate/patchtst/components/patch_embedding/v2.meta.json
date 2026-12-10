@@ -1,0 +1,20 @@
+{
+  "component": "patch_embedding",
+  "slot": "embedding",
+  "contract": "(B*C,L)->(B*C,Np,d)",
+  "reason": "修复",
+  "weight_map": {
+    "patch_embedding.value_embedding.weight": "patch_embedding.value_embedding.weight",
+    "patch_embedding.position_embedding.pe": "patch_embedding.position_embedding.pe"
+  },
+  "triggered_by": [
+    "确定性检查「shape_run」未通过：按声明输入 (28, 96) 前向失败：IndexError: tuple index out of range",
+    "PositionalEmbedding.forward 返回 self.pe[:, :x.size(1)]，但 x 此时已是 (B*C, Np, d) 三维张量，x.size(1) 是 Np（patch 数）而非序列长度；pe 形状为 (1, max_len, d)，切片后为 (1, Np, d)，与 value_embedding 输出 (B*C, Np, d) 相加时依赖广播，语义上把 patch 索引当作位置索引，与规划中“正弦位置编码”的预期（按 patch 位置编码）虽勉强一致，但实现依赖隐式广播且未显式对齐 batch 维，存在形状/语义隐患。",
+    "规划声明输出形状为 (B*C, Np, d)，但 forward 实际返回 (B*C, Np, d) 的 dropout 结果，而 PatchEmbedding.forward 还额外返回 n_vars，patch_embedding.forward 丢弃了 n_vars，输出形状本身符合约束；但 PositionalEmbedding 的 pe 缓冲未按 max_len 与 Np 关系校验，若 Np > max_len 会静默截断出错。",
+    "state_dict key 对齐：value_embedding.weight 存在且形状为 (d_model, patch_len)，符合；position_embedding.pe 通过 register_buffer('pe', pe) 注册，key 为 patch_embedding.position_embedding.pe，符合。但 pe 在 __init__ 中先 pe.require_grad = False（拼写错误，应为 requires_grad），该属性无效，虽不影响 buffer 注册，但属实现瑕疵。",
+    "padding 被硬编码为 stride（padding = stride），未从 configs 读取，若规划/configs 指定了不同 padding 值则不一致；规划仅说 ReplicationPad1d 填充，未明确 padding 来源，存在配置不一致风险。",
+    "PositionalEmbedding 的 div_term 使用 d_model 计算，但 pe 第二维为 d_model，若 d_model 为奇数，torch.arange(0, d_model, 2) 与 pe[:, 1::2] 长度不匹配会报错；未做奇数维保护。",
+    "unfold 后 reshape 使用 (x.shape[0]*x.shape[1], x.shape[2], x.shape[3])，将 (B, C, Np, patch_len) 展平为 (B*C, Np, patch_len)，与声明的 (B*C, L)->(B*C, Np, d) 一致；但输入 x 期望为 (B, C, L)，若输入已是 (B*C, L) 则 n_vars 取 x.shape[1]=L 导致错误，输入形状假设未在文档/断言中明确。"
+  ],
+  "version": 2
+}

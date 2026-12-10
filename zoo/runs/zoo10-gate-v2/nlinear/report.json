@@ -1,0 +1,336 @@
+{
+  "model": "NLinear",
+  "key": "nlinear",
+  "stage": "done",
+  "error": "",
+  "proposal": {
+    "components": [
+      {
+        "name": "last_value_shift",
+        "slot": "normalization",
+        "role": "implement-new",
+        "contract": "(B,L,C)->(B,L,C)",
+        "mechanism": "用窗口最后一步的值（detach 不参与梯度）减去输入，得到相对增量序列",
+        "weight_keys": [],
+        "source_module": null
+      },
+      {
+        "name": "channel_linear_head",
+        "slot": "output_head",
+        "role": "implement-new",
+        "contract": "(B*C,L)->(B*C,H)",
+        "mechanism": "permute 后对每个通道独立做时间维线性映射，跨通道共享权重",
+        "weight_keys": [
+          "linear.weight",
+          "linear.bias"
+        ],
+        "source_module": "linear"
+      },
+      {
+        "name": "last_value_addback",
+        "slot": "reverse_norm",
+        "role": "implement-new",
+        "contract": "(B,H,C)->(B,H,C)",
+        "mechanism": "把平移项 seq_last 加回预测，恢复原始量纲",
+        "weight_keys": [],
+        "source_module": null
+      }
+    ],
+    "glue": [
+      "permute(0,2,1) 把 (B,L,C) 转成 (B,C,L) 以进入逐通道线性层",
+      "permute 回 (B,H,C) 以加回 seq_last"
+    ],
+    "notes": [
+      "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+    ],
+    "weight_coverage": 2,
+    "weight_total": 2
+  },
+  "components": [
+    {
+      "name": "last_value_shift",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\nlinear\\last_value_shift.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "last_value_shift 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "last_value_shift 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 0,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 0
+    },
+    {
+      "name": "channel_linear_head",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\nlinear\\channel_linear_head.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "channel_linear_head 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "channel_linear_head 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "(28, 96) -> (28, 24) 前向形状一致",
+          "skipped": false
+        }
+      ],
+      "n_weight_map": 2,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 2
+    },
+    {
+      "name": "last_value_addback",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "detail": "D:\\tscomp_decomposit\\zoo\\generated\\nlinear\\last_value_addback.py 语法通过",
+          "skipped": false
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "detail": "last_value_addback 导入成功",
+          "skipped": false
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "detail": "last_value_addback 已注册",
+          "skipped": false
+        },
+        {
+          "name": "shape_run",
+          "passed": true,
+          "detail": "跳过（需要外部状态）：forward 需要外部状态 ['last']（RuntimeError: last_value_addback: 平移项 seq_last 未设置，请先调用 set_last(seq_last) 注入输入窗口最后一步的值 (B, 1, C)）；本门不判失败，交由分段表的 provides/consumes 与 fwm_state 检查",
+          "skipped": true
+        }
+      ],
+      "n_weight_map": 0,
+      "instantiated": true,
+      "loaded": true,
+      "error": "",
+      "n_keys": 0
+    }
+  ],
+  "fwm": [
+    {
+      "segment": "last_value_shift",
+      "slot": "normalization",
+      "component": "last_value_shift",
+      "contract": "(B,L,C)->(B,L,C)",
+      "op": null,
+      "provides": [
+        "last"
+      ],
+      "consumes": []
+    },
+    {
+      "segment": "permute_to_channel_linear",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B,L,C)->(B*C,L)",
+      "op": [
+        {
+          "op": "permute",
+          "dims": [
+            0,
+            2,
+            1
+          ]
+        },
+        {
+          "op": "reshape",
+          "shape": [
+            "B*C",
+            "L"
+          ]
+        }
+      ],
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "channel_linear_head",
+      "slot": "output_head",
+      "component": "channel_linear_head",
+      "contract": "(B*C,L)->(B*C,H)",
+      "op": null,
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "reshape_back_to_seq",
+      "slot": "glue",
+      "component": null,
+      "contract": "(B*C,H)->(B,H,C)",
+      "op": [
+        {
+          "op": "reshape",
+          "shape": [
+            "B",
+            "C",
+            "H"
+          ]
+        },
+        {
+          "op": "permute",
+          "dims": [
+            0,
+            2,
+            1
+          ]
+        }
+      ],
+      "provides": [],
+      "consumes": []
+    },
+    {
+      "segment": "last_value_addback",
+      "slot": "reverse_norm",
+      "component": "last_value_addback",
+      "contract": "(B,H,C)->(B,H,C)",
+      "op": null,
+      "provides": [],
+      "consumes": [
+        "last"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "name": "fwm_slot",
+      "passed": true,
+      "detail": "全部槽位合法"
+    },
+    {
+      "name": "fwm_component",
+      "passed": true,
+      "detail": "组件引用全部在提案内"
+    },
+    {
+      "name": "fwm_glue",
+      "passed": true,
+      "detail": "glue 段无组件"
+    },
+    {
+      "name": "fwm_glue_op",
+      "passed": true,
+      "detail": "glue 全部是纯形状变换"
+    },
+    {
+      "name": "fwm_glue_shape",
+      "passed": true,
+      "detail": "glue 的 op 与声明形状一致"
+    },
+    {
+      "name": "fwm_coverage",
+      "passed": true,
+      "detail": "全部组件已映射"
+    },
+    {
+      "name": "fwm_contract_chain",
+      "passed": true,
+      "detail": "相邻段形状全部衔接"
+    },
+    {
+      "name": "fwm_boundary",
+      "passed": true,
+      "detail": "装配链首末形状为 (B,L,C) -> (B,H,C)"
+    },
+    {
+      "name": "fwm_component_contract",
+      "passed": true,
+      "detail": "3 个组件的形状与提案一致"
+    },
+    {
+      "name": "fwm_state",
+      "passed": true,
+      "detail": "跨段状态闭合"
+    }
+  ],
+  "verify": {
+    "max_abs_diff": 0.0,
+    "max_rel_err": 0.0,
+    "shape_ok": true,
+    "pass": true,
+    "params_components": 2328,
+    "params_model": 2328,
+    "weights_loaded": 3,
+    "weights_total": 3
+  },
+  "usage": {
+    "calls": 15,
+    "prompt_tokens": 13152,
+    "completion_tokens": 4225,
+    "cache_hit_tokens": 4608,
+    "cache_miss_tokens": 8544
+  },
+  "run_id": "zoo10-gate-v2",
+  "shape_gate": {
+    "ok": 2,
+    "failed": 0,
+    "skipped": 1,
+    "details": [
+      {
+        "component": "last_value_shift",
+        "passed": true,
+        "skipped": false,
+        "detail": "(4, 96, 7) -> (4, 96, 7) 前向形状一致"
+      },
+      {
+        "component": "channel_linear_head",
+        "passed": true,
+        "skipped": false,
+        "detail": "(28, 96) -> (28, 24) 前向形状一致"
+      },
+      {
+        "component": "last_value_addback",
+        "passed": true,
+        "skipped": true,
+        "detail": "跳过（需要外部状态）：forward 需要外部状态 ['last']（RuntimeError: last_value_addback: 平移项 seq_last 未设置，请先调用 set_last(seq_last) 注入输入窗口最后一步的值 (B, 1, C)）；本门不判失败，交由分段表的 provides/consumes 与 fwm_state 检查"
+      }
+    ]
+  },
+  "seconds": 21.6
+}

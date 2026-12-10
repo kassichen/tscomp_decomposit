@@ -1,0 +1,16 @@
+{
+  "component": "denorm",
+  "slot": "reverse_norm",
+  "contract": "(B,H,C)->(B,H,C)",
+  "reason": "修复",
+  "weight_map": {},
+  "triggered_by": [
+    "统计量通过普通实例属性（self.means/self.stdev）传递，而非注册 buffer 或显式参数；若上游归一化模块在 forward 中设置这些属性，则依赖执行顺序，且无法通过 state_dict 持久化/迁移，存在静默使用过期统计量的风险",
+    "forward 在统计量缺失时直接抛 RuntimeError，但规划未定义该失败模式；若上游未调用 set_stats，整个模型前向会中断，缺少与上游归一化步骤的契约校验",
+    "未校验 means/stdev 的 batch 维与输入 x 的 batch 维一致（_align_stats 只检查通道与时间维），batch 不匹配时可能因广播产生错误结果或难以定位的报错",
+    "未校验 stdev 非零/正值，除零或负方差会静默产生错误量纲还原",
+    "规划要求 (B,H,C)->(B,H,C)，代码对 h==1 的统计量做 expand 到 target_len，但若上游统计量时间维为 seq_len 而预测长度为 pred_len，会因 h != target_len 且 h != 1 抛错，未处理 seq_len->pred_len 的常见场景",
+    "configs 参数仅读取 task_name/seq_len/pred_len/enc_in 却未使用，属冗余；且未声明 weight_keys 对齐（组件无参数，需确认与规划中空 weight_keys 一致）"
+  ],
+  "version": 4
+}

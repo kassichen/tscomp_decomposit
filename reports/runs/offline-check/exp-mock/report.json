@@ -1,0 +1,112 @@
+{
+  "model": "PatchTST",
+  "key": "exp-mock",
+  "stage": "done",
+  "components": [
+    {
+      "name": "Normalization",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "skipped": false,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp-mock\\Normalization.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "skipped": false,
+          "detail": "Normalization 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "skipped": false,
+          "detail": "Normalization 已注册"
+        }
+      ]
+    },
+    {
+      "name": "Tokenization",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "skipped": false,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp-mock\\Tokenization.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "skipped": false,
+          "detail": "Tokenization 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "skipped": false,
+          "detail": "Tokenization 已注册"
+        }
+      ]
+    },
+    {
+      "name": "Backbone",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "skipped": false,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp-mock\\Backbone.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "skipped": false,
+          "detail": "Backbone 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "skipped": false,
+          "detail": "Backbone 已注册"
+        }
+      ]
+    },
+    {
+      "name": "OutputHead",
+      "params": 0,
+      "checks": [
+        {
+          "name": "syntax",
+          "passed": true,
+          "skipped": false,
+          "detail": "D:\\tscomp_decomposit\\decompositions\\patchtst\\generated_components\\exp-mock\\OutputHead.py 语法通过"
+        },
+        {
+          "name": "import",
+          "passed": true,
+          "skipped": false,
+          "detail": "OutputHead 导入成功"
+        },
+        {
+          "name": "registry",
+          "passed": true,
+          "skipped": false,
+          "detail": "OutputHead 已注册"
+        }
+      ]
+    }
+  ],
+  "fwm_passed": true,
+  "usage": {
+    "calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "cache_hit_tokens": 0,
+    "cache_miss_tokens": 0
+  },
+  "seconds": null
+}

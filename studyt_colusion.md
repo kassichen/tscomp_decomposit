@@ -7,7 +7,7 @@
 阶段一：Decomposition Proposal：生成拆解方案
 
     1. explore(model) --识别机制（evidence）:把源码全文拼进 prompt,让llm识别出模型由哪几个独立机制组成，每个机制一句话描述。
-    2. propose(evidence,pool) --规划组件 ：把模型的主要机制和原模型训练时的权重参数一起作为输入，进一步规划拆成哪几个组件，每个组件叫什么、归哪个槽位、边界在哪，上个组件输出与下个组件输入的衔接模块，每个组件应该有哪些权重参数。
+    2. propose(evidence,pool) --规划组件 ：把模型的主要机制和原模型训练时的权重参数一起作为输入，进一步规划拆成哪几个组件，每个组件叫什么、归哪个槽位、输入输出形状是什么，上个组件输出与下个组件输入之间怎么衔接，每个组件应该有哪些权重参数。
     3. review(proposal) -- 确定性校验 ：对llm拆解出来的组件校验，槽位标签是否在11个规定的里面，对组件的代码来源标签role做检验（implement-new，reuse）
     4. refine(proposal,evidence,concerns) --带问题重新规划: 把未通过的确定性检验提示词和规划组件的输入拼接作为输入，重新规划组件。
 
@@ -48,7 +48,7 @@
 阶段三：装配 + 加载权重 + 组件对照和装配好的模型对比原模型数值验证
 
     1. 把组件类实例化成对象：instantiate_components(classes, configs)
-    2. 按组件顺序表 forwardMappings 顺序串组件+glue 胶水块组成完整模型 f_c
+    2. 按组件顺序表 forwardMappings 顺序串组件 + glue（只做 permute/reshape 的纯形状变换块）组成完整模型 f_c
     3. 用阶段二  weight_map 加载权重（shape 校验 + 严格 key 覆盖校验）load_weights_into_components(checkpoint, instances, proposal, weight_maps)
     4. 在同一模型权重，同一数据集上对比组装好的模型和原模型的输出张量，统计两者间的最大绝对误差，最大相对误差
     5. 逐组件对比，在原模型子模块挂 forward_hook 捕捉中间参考张量，计算组件输出和参考中间张量的最大误差

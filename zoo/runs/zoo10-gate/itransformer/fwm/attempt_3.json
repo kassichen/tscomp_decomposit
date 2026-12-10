@@ -1,0 +1,75 @@
+{
+  "attempt": 3,
+  "temperature": 0.6,
+  "fed_back": [
+    "形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；多余的 glue 要删掉，缺的 glue 要补上）: [\"input_permute(('B', 'C', 'L')) -> variable_token_embedding(('B', 'L', 'C'))\"]"
+  ],
+  "response": {
+    "mappings": [
+      {
+        "segment": "input_permute",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B,L,C)->(B,C,L)",
+        "op": [
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          }
+        ],
+        "provides": [],
+        "consumes": []
+      },
+      {
+        "segment": "variable_token_embedding",
+        "slot": "embedding",
+        "component": "variable_token_embedding",
+        "contract": "(B,C,L)->(B,C,d)",
+        "op": null
+      },
+      {
+        "segment": "variable_position_encoding",
+        "slot": "attention_fusion",
+        "component": "variable_position_encoding",
+        "contract": "(B,C,d)->(B,C,d)",
+        "op": null
+      },
+      {
+        "segment": "variable_self_attention_encoder",
+        "slot": "backbone",
+        "component": "variable_self_attention_encoder",
+        "contract": "(B,C,d)->(B,C,d)",
+        "op": null
+      },
+      {
+        "segment": "per_variable_prediction_head",
+        "slot": "output_head",
+        "component": "per_variable_prediction_head",
+        "contract": "(B,C,d)->(B,C,H)",
+        "op": null
+      },
+      {
+        "segment": "output_permute",
+        "slot": "glue",
+        "component": null,
+        "contract": "(B,C,H)->(B,H,C)",
+        "op": [
+          {
+            "op": "permute",
+            "dims": [
+              0,
+              2,
+              1
+            ]
+          }
+        ],
+        "provides": [],
+        "consumes": []
+      }
+    ]
+  }
+}

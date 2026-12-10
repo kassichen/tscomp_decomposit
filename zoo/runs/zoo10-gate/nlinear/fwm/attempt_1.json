@@ -1,0 +1,36 @@
+{
+  "attempt": 1,
+  "temperature": null,
+  "fed_back": null,
+  "response": {
+    "mappings": [
+      {
+        "segment": "last_value_shift",
+        "slot": "normalization",
+        "component": "last_value_shift",
+        "contract": "(B,L,C)->(B,L,C)",
+        "op": null,
+        "provides": [
+          "last"
+        ]
+      },
+      {
+        "segment": "channel_independent_linear",
+        "slot": "channel_adaptation",
+        "component": "channel_independent_linear",
+        "contract": "(B,L,C)->(B*C,H)",
+        "op": null
+      },
+      {
+        "segment": "last_value_add_back",
+        "slot": "reverse_norm",
+        "component": "last_value_add_back",
+        "contract": "(B,H,C)->(B,H,C)",
+        "op": null,
+        "consumes": [
+          "last"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "components": [
+    {
+      "name": "linear_forecast_head",
+      "slot": "output_head",
+      "role": "implement-new",
+      "contract": "(B*C,L)->(B*C,H)",
+      "mechanism": "对每个通道共享的线性映射，将 L 维历史映射为 H 维预测",
+      "weight_keys": [
+        "linear.weight",
+        "linear.bias"
+      ],
+      "source_module": "linear"
+    }
+  ],
+  "glue": [
+    "permute(0,2,1): (B,L,C)->(B,C,L)，将通道折入 batch 维以逐通道计算",
+    "permute(0,2,1): (B,C,H)->(B,H,C)，还原为 (B,H,C) 输出"
+  ],
+  "notes": [
+    "granularity rules: ['组件 = 一个独立机制；不把多个机制 / 完整 backbone / 一大段 forward 打包成一个组件', '不把单个 reshape / permute / 线性层 / 纯形状变换拆成组件', 'agent 只往已有非 backbone 槽位加组件；backbone 固定装配、不拆、不新增槽位']"
+  ],
+  "weight_coverage": 2,
+  "weight_total": 2
+}

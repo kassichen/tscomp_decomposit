@@ -1,16 +1,14 @@
 {
   "end2end": {
-    "max_abs_diff": null,
-    "max_rel_err": null,
-    "pass": false,
-    "error": "instance_denorm: statistics not set"
+    "max_abs_diff": 2.791400909423828,
+    "max_rel_err": 921.9644165039062,
+    "pass": false
   },
   "components": [
     {
       "component": "patch_embedding",
-      "max_abs_diff": null,
-      "pass": false,
-      "error": "The size of tensor a (7) must match the size of tensor b (14) at non-singleton dimension 1"
+      "max_abs_diff": 0.0,
+      "pass": true
     },
     {
       "component": "transformer_encoder",
@@ -19,9 +17,8 @@
     },
     {
       "component": "flatten_head",
-      "max_abs_diff": null,
-      "pass": false,
-      "error": "The size of tensor a (7) must match the size of tensor b (96) at non-singleton dimension 2"
+      "max_abs_diff": 0.0,
+      "pass": true
     }
   ]
 }

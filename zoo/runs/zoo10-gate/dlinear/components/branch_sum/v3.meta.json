@@ -1,0 +1,14 @@
+{
+  "component": "branch_sum",
+  "slot": "attention_fusion",
+  "contract": "(B,H,C)->(B,H,C)",
+  "reason": "修复",
+  "weight_map": {},
+  "triggered_by": [
+    "forward 的输入 x 未被使用：当两路预测均注入时直接返回 trend + seasonal，完全忽略 x，与声明的 (B,H,C)->(B,H,C) 输入输出契约不一致（输入形状未被校验或参与计算）",
+    "融合依赖实例属性 self.trend_pred / self.seasonal_pred 的注入，但规划未声明该注入机制，且 state_dict 无对应 key，装配器若未注入则退化为恒等映射，机制可能静默失效",
+    "缺少对 trend 与 seasonal 形状一致性的校验，若两路形状不匹配会在相加时抛出难以定位的错误",
+    "当仅注入一路时直接返回该路，未与输入 x 做任何融合，行为与“两路相加融合”的规划语义不符"
+  ],
+  "version": 3
+}

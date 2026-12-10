@@ -32,7 +32,7 @@ GEN_DIR = HERE / "generated_components"
 
 
 # ---------------------------------------------------------------- 加载产物
-# 阶段三不重新调 LLM，而是读阶段一二落盘的 fixtures 产物（可反复跑、省成本）
+# 阶段三不重新调 LLM，而是读阶段一二写入 fixtures 的产物（可反复跑、省成本）
 
 
 def load_proposal(group: str) -> Proposal:
@@ -65,11 +65,18 @@ def load_weight_maps(group: str) -> dict:
 
 
 def load_forward_mappings(group: str) -> list[ForwardMapping]:
-    """读 fixtures/llm_forward_mappings_{group}.json → 还原 ForwardMapping 列表。"""
+    """读 fixtures/llm_forward_mappings_{group}.json → 还原 ForwardMapping 列表。
+
+    字段必须逐一还原，包括跨段状态的 provides/consumes——漏掉它们会让装配器
+    拿不到组件间要交接的状态（如 norm 的 means/stdev），反归一化会静默用默认值。
+    """
     data = json.loads((FIXTURES / f"llm_forward_mappings_{group}.json").read_text(encoding="utf-8"))
     return [ForwardMapping(segment=m.get("segment", ""), slot=m.get("slot", "glue"),
                            component=m.get("component"), contract=m.get("contract", ""),
-                           op=m.get("op")) for m in data["mappings"]]
+                           op=m.get("op"),
+                           provides=[str(k) for k in (m.get("provides") or [])],
+                           consumes=[str(k) for k in (m.get("consumes") or [])])
+            for m in data["mappings"]]
 
 
 def load_component_classes(group: str) -> dict:
@@ -180,6 +187,52 @@ def run_end2end_generic(original_model, assembled_model, x, atol=1e-5, rtol=1e-4
                 "pass": False, "error": str(e)[:200]}
 
 
+def structural_report(model, f_c, instances, configs, x) -> dict:
+    """对照组（无权重结构）的验证：数值等价不适用，只判可装配性与参数结构对齐。
+
+    对照组阶段一不划分 weight_keys，因此没有 key→key 的映射，训练权重无法加载，
+    端到端数值比较没有意义（两边权重不同）。这里改为可判定的客观量：
+      1) 装配模型能否前向跑通、输出形状是否正确；
+      2) 组件参数总量 vs 原模型参数总量；
+      3) 参数「形状多重集」与原模型的自动对齐率（验证侧统计，agent 从未见过）。
+    """
+    from collections import Counter
+
+    rep = {"mode": "structural",
+           "numeric_equivalence": "N/A（对照组未声明权重结构，无法加载训练权重）"}
+    total = sum(p.numel() for inst in instances.values() if inst is not None
+                for p in inst.parameters())
+    orig_total = sum(p.numel() for p in model.parameters())
+    rep["params"] = {"components": total, "original": orig_total, "match": total == orig_total}
+
+    orig_shapes = Counter(tuple(v.shape) for v in model.state_dict().values() if v.numel() > 0)
+    comp_shapes = Counter()
+    for inst in instances.values():
+        if inst is None:
+            continue
+        for v in inst.state_dict().values():
+            if v.numel() > 0:
+                comp_shapes[tuple(v.shape)] += 1
+    matched = sum(min(n, comp_shapes.get(shape, 0)) for shape, n in orig_shapes.items())
+    rep["shape_alignment"] = {
+        "matched": matched,
+        "original": sum(orig_shapes.values()),
+        "component": sum(comp_shapes.values()),
+        "ratio": round(matched / max(1, sum(orig_shapes.values())), 4),
+    }
+
+    try:
+        with torch.no_grad():
+            y = f_c(x)
+        want = [x.shape[0], configs.pred_len, configs.enc_in]
+        rep["forward"] = {"ok": True, "shape": list(y.shape), "expected": want,
+                          "shape_ok": list(y.shape) == want}
+    except Exception as e:  # noqa: BLE001  装配失败本身是结论，不崩流水线
+        rep["forward"] = {"ok": False, "shape_ok": False, "error": str(e)[:200]}
+    rep["pass"] = bool(rep["forward"].get("shape_ok"))
+    return rep
+
+
 def determine_hook_points(proposal: Proposal) -> dict:
     """用阶段一 LLM 显式产出的 source_module 作 hook 点（不再从 weight_keys 反推）。"""
     return {comp.name: comp.source_module for comp in proposal.components}
@@ -219,10 +272,40 @@ def capture_golden(model, hook_points: dict, x):
     return goldens, y
 
 
-def run_component_golden_generic(model, instances, proposal, x) -> list[dict]:
+def _declared_input(contract: str):
+    """'(B,C,L)->(B*C,P,d)' -> ('B','C','L')；解析不了返回 None。"""
+    if not contract or "->" not in contract:
+        return None
+    left = contract.split("->", 1)[0]
+    dims = tuple(t.strip() for t in left.strip("() ").split(",") if t.strip())
+    return dims or None
+
+
+def _adapt_input(tensor, decl_dims, enc_in):
+    """把参考输入改写成组件声明的布局。
+
+    拆解会把原模型的一步拆成两步（如 permute + 通道折叠），组件的输入输出形状
+    因此可能和原模型同一个子模块不同。这里只做「通道维折进/拆出 batch」这一种
+    无损改写；改写不了就返回 None（由端到端覆盖，不当成组件缺陷）。
+    """
+    if not decl_dims or tensor.dim() == len(decl_dims):
+        return tensor
+    if len(decl_dims) == 2 and tensor.dim() == 3:      # (B,C,L) -> (B*C,L)
+        return tensor.reshape(tensor.shape[0] * tensor.shape[1], tensor.shape[2])
+    if len(decl_dims) == 3 and tensor.dim() == 2:      # (B*C,L) -> (B,C,L)
+        if enc_in and tensor.shape[0] % enc_in == 0:
+            return tensor.reshape(tensor.shape[0] // enc_in, enc_in, tensor.shape[1])
+    if len(decl_dims) == 3 and tensor.dim() == 4 and decl_dims[0].replace(" ", "") == "B*C":
+        # (B,C,X,Y) -> (B*C,X,Y)：原模型把通道维留在中间，组件把它折进 batch
+        return tensor.reshape(tensor.shape[0] * tensor.shape[1], tensor.shape[2], tensor.shape[3])
+    return None
+
+
+def run_component_golden_generic(model, instances, proposal, x, enc_in: int = None) -> list[dict]:
     """Step 2 组件级参考：每组件以参考输入跑，输出 vs参考，产漂移表。"""
     hook_points = determine_hook_points(proposal)
     goldens, _ = capture_golden(model, hook_points, x)
+    enc_in = enc_in or (x.shape[-1] if x.dim() == 3 else None)
     table = []
     for comp in proposal.components:
         name = comp.name
@@ -231,13 +314,24 @@ def run_component_golden_generic(model, instances, proposal, x) -> list[dict]:
             continue  # inline 组件 / 实例化失败，跳过组件级（由端到端覆盖）
         try:
             inst = instances[name].eval()
+            ref_in = goldens[f"{name}_in"]
+            fed = _adapt_input(ref_in, _declared_input(comp.contract), enc_in)
+            if fed is None:
+                table.append({"component": name, "max_abs_diff": None, "pass": None,
+                              "skip": True,
+                              "error": f"参考输入 {tuple(ref_in.shape)} 与该组件声明布局不同，"
+                                       f"组件级不直接可比（由端到端覆盖）"})
+                continue
             with torch.no_grad():
-                out = inst(goldens[f"{name}_in"])   # 以参考输入单独跑该组件
+                out = inst(fed)   # 以参考输入单独跑该组件
             if isinstance(out, tuple):
                 out = out[0]   # 组件返回 tuple（如 (x, attns)）取首个张量
-            d = (out - goldens[f"{name}_out"]).abs().max().item()   # 该组件漂移 max|Δ|
+            ref_out = goldens[f"{name}_out"]
+            if out.shape != ref_out.shape and out.numel() == ref_out.numel():
+                out = out.reshape(ref_out.shape)   # 仅布局变化，不改语义
+            d = (out - ref_out).abs().max().item()   # 该组件漂移 max|Δ|
             table.append({"component": name, "max_abs_diff": d,
-                          "pass": bool(torch.allclose(out, goldens[f"{name}_out"], atol=1e-5, rtol=1e-4))})
+                          "pass": bool(torch.allclose(out, ref_out, atol=1e-5, rtol=1e-4))})
         except Exception as e:  # noqa: BLE001  组件接口失配/运行失败也记录进漂移表
             table.append({"component": name, "max_abs_diff": None,
                           "pass": False, "error": str(e)[:200]})
@@ -255,7 +349,7 @@ def main():
 
     configs = build_config()                        # 实验配置（与训练/拆解同一份）
     proposal = load_proposal(args.group)            # 阶段一产物：拆解方案
-    forward_mappings = load_forward_mappings(args.group)   # 阶段二产物：装配配方
+    forward_mappings = load_forward_mappings(args.group)   # 阶段二产物：装配分段表（forward 每段 → 组件 / glue）
     classes = load_component_classes(args.group)    # 阶段二产物：组件类
     print(f"[阶段三] group={args.group}, 组件类 {len(classes)} 个")
 
@@ -268,6 +362,29 @@ def main():
     # ② 装配
     f_c = assemble(instances, forward_mappings, configs)   # f_c: 装配好的完整模型
     print(f"  装配 f_c 完成（{len(forward_mappings)} 段）")
+
+    # 对照组：提案没有声明权重结构 → 走结构验证（数值等价不适用）
+    if sum(len(c.weight_keys) for c in proposal.components) == 0:
+        print("  [模式] 结构验证（提案未声明权重结构，训练权重无法加载）")
+        torch.manual_seed(args.seed)
+        x = torch.randn(2, configs.seq_len, configs.enc_in)
+        model = Model(configs)
+        model.load_state_dict(torch.load(args.checkpoint, map_location="cpu"))
+        rep = structural_report(model, f_c, instances, configs, x)
+        fwd = rep["forward"]
+        if fwd["ok"]:
+            print(f"\n[结构验证] 前向 {'PASS' if fwd['shape_ok'] else 'FAIL'}  "
+                  f"输出 {tuple(fwd['shape'])}（期望 {tuple(fwd['expected'])}）")
+        else:
+            print(f"\n[结构验证] 前向 FAIL  {fwd['error']}")
+        p = rep["params"]
+        print(f"[结构验证] 参数量 组件 {p['components']} vs 原模型 {p['original']}"
+              f"  ({'一致' if p['match'] else '不一致'})")
+        a = rep["shape_alignment"]
+        print(f"[结构验证] 参数形状对齐率 {a['ratio']:.1%}（{a['matched']}/{a['original']}）")
+        print("[结构验证] 数值等价 N/A —— " + rep["numeric_equivalence"])
+        write_json(FIXTURES / f"stage3_verify_{args.group}.json", rep)
+        return 0
 
     # ③ 加载权重（用阶段二显式产出的 weight_map）
     weight_maps = load_weight_maps(args.group)
@@ -290,10 +407,13 @@ def main():
         print(f"\n[Step1 端到端] allclose={'PASS' if e2e['pass'] else 'FAIL'}  "
               f"max|Δ|={e2e['max_abs_diff']:.3e}  相对误差={e2e['max_rel_err']:.3e}")
 
-    comp_table = run_component_golden_generic(model, instances, proposal, x)   # 组件级漂移表
+    comp_table = run_component_golden_generic(model, instances, proposal, x,
+                                              enc_in=configs.enc_in)   # 组件级漂移表
     print("[Step2 组件级参考]")
     for row in comp_table:
-        if row.get("error"):
+        if row.get("skip"):
+            print(f"  {row['component']:<22} SKIP  {row['error']}")
+        elif row.get("error"):
             print(f"  {row['component']:<22} FAIL  {row['error']}")
         else:
             print(f"  {row['component']:<22} max|Δ|={row['max_abs_diff']:.3e}  "

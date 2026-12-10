@@ -1,0 +1,11 @@
+{
+  "component": "reverse_norm",
+  "slot": "reverse_norm",
+  "contract": "(B,H,C)->(B,H,C)",
+  "reason": "修复",
+  "weight_map": {},
+  "triggered_by": [
+    "确定性检查「shape_run」未通过：按声明输入 (4, 24, 7) 前向失败：RuntimeError: reverse_norm: self.means/self.stdev 未设置，请先由标准化段写入 (B, 1, C) 的 means/stdev。"
+  ],
+  "version": 3
+}
