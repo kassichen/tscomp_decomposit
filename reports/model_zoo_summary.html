@@ -746,6 +746,24 @@ python -m zoo.compare_runs --run zoo10-final --versions
 # 离线自测（不调 API）
 python decompose_llm.py --group exp --mock --run-id smoke
 </code></pre>
-<script>mermaid.initialize({ startOnLoad: true, theme: "default" });</script>
+<script>
+(function () {
+  // 把 markdown 生成的 <pre><code class="language-mermaid"> 转成 mermaid 可识别的 <div class="mermaid">
+  var blocks = document.querySelectorAll('code.language-mermaid');
+  blocks.forEach(function (code) {
+    var text = code.textContent;
+    // 反转义 HTML 实体（<br/> 等被 markdown 转义过）
+    var ta = document.createElement('textarea');
+    ta.innerHTML = text;
+    var raw = ta.value;
+    var div = document.createElement('div');
+    div.className = 'mermaid';
+    div.textContent = raw;
+    var pre = code.closest('pre');
+    pre.parentNode.replaceChild(div, pre);
+  });
+  mermaid.initialize({ startOnLoad: true, theme: "default" });
+})();
+</script>
 </body>
 </html>
