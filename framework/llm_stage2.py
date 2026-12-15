@@ -98,13 +98,13 @@ def _apply_reshape(dims, target):
     return out
 
 
-def _glue_shape_issue(m) -> str | None:
+def _glue_shape_issue(m, symbols: dict = None) -> str | None:
     src, dst = _parse_contract(m.contract)
     if src is None or dst is None:
         return None
     # 出现写死的数字维（1 / -1 / 7 …）时不做符号推演：无法判断它是 squeeze 还是真换序
     if any(_is_literal_dim(d) for d in list(src) + list(dst)):
-        return None
+        return _glue_shape_issue_concrete(m, symbols)
     if not m.op:
         return (None if _expand_dims(list(src)) == _expand_dims(list(dst))
                 else f"{m.segment}: 声明 {m.contract} 变了形状，但没有给 op")
@@ -121,9 +121,7 @@ def _glue_shape_issue(m) -> str | None:
         elif kind == "reshape":
             target = [str(t).replace(" ", "") for t in (op.get("shape") or [])]
             if any(_is_literal_dim(t) for t in target):
-                # -1 / 写死的数字维是「合并掉的那部分」，符号上无法推演；
-                # 与 contract 侧同规则：跳过推演，不判失败（元素个数守恒由 torch 保证）
-                return None
+                return _glue_shape_issue_concrete(m, symbols)
             new = _apply_reshape(dims, target)
             if new is None:
                 return (f"{m.segment}: reshape {target} 不能由 {tuple(dims)} 连续合并/拆分得到"
@@ -131,6 +129,90 @@ def _glue_shape_issue(m) -> str | None:
             dims = new
     if _expand_dims(dims) != _expand_dims(list(dst)):
         return f"{m.segment}: op 推演结果 {tuple(dims)} ≠ 声明输出 {tuple(dst)}"
+    return None
+
+
+def _glue_shape_issue_concrete(m, symbols: dict = None) -> str | None:
+    """当符号推演因数字维/-1 跳过时，改用"造真张量跑一遍"来验证 glue 段的形状正确性。
+
+    逻辑：
+    1. 把契约的符号维解析成具体数字（跟 shape_probe 一样，用 symbols）
+    2. 造一个该形状的随机张量
+    3. 按 op 列表逐个执行 torch.permute / torch.reshape
+    4. 比对最终形状与声明输出形状
+
+    返回 None 表示「无问题或无法判定」，返回 str 表示错误描述。
+    """
+    if not m.op:
+        return None
+
+    # 没有 symbols 时无法做量化推演，静默跳过
+    if not symbols:
+        return None
+
+    src, dst = _parse_contract(m.contract)
+    if src is None or dst is None:
+        return None
+
+    # 解析符号 → 具体数字
+    def resolve(dims):
+        out = []
+        for d in dims:
+            if d.lstrip("-").isdigit():
+                out.append(int(d))
+                continue
+            if d == "B*C":
+                if "B" not in symbols or "C" not in symbols:
+                    return None
+                out.append(int(symbols["B"]) * int(symbols["C"]))
+                continue
+            if d not in symbols:
+                return None
+            out.append(int(symbols[d]))
+        return tuple(out)
+
+    want_in = resolve(src)
+    want_out = resolve(dst)
+    if want_in is None or want_out is None:
+        return None
+
+    import torch
+
+    x = torch.zeros(want_in)
+    try:
+        for op in m.op:
+            if not isinstance(op, dict):
+                return None
+            kind = op.get("op")
+            if kind == "permute":
+                dims = op.get("dims", [])
+                x = x.permute(*dims)
+            elif kind == "reshape":
+                shape = op.get("shape", [])
+                # 把 shape 中的符号（如 "B*C"）解析成具体数字
+                concrete = []
+                for s in shape:
+                    s = str(s).replace(" ", "")
+                    if s == "-1" or s == "- 1":
+                        concrete.append(-1)
+                    elif s.lstrip("-").isdigit():
+                        concrete.append(int(s))
+                    elif s == "B*C":
+                        concrete.append(int(symbols["B"]) * int(symbols["C"]))
+                    elif s in symbols:
+                        concrete.append(int(symbols[s]))
+                    else:
+                        return None  # 不认识的符号，无法量化推演
+                x = x.reshape(concrete)
+            else:
+                return None  # 不认识的 op，跳过
+        got = tuple(x.shape)
+    except Exception as e:
+        return f"{m.segment}: glue 量化推演失败（{type(e).__name__}: {str(e)[:80]}）"
+
+    if got != want_out:
+        return (f"{m.segment}: glue 量化推演结果 {got} ≠ 声明输出 {want_out}"
+                f"（操作: {[o.get('op', '?') for o in m.op]}）")
     return None
 
 
@@ -548,11 +630,13 @@ class LLMComponentImplementation(ComponentImplementation):
         # glue 的形状语义：按 op 逐步推演，最终形状必须等于声明的输出形状。
         # 关键是挡住「用 reshape 冒充转置」——(B,L,C) reshape 成 (B,C,L) 元素个数对得上、
         # 段间接得上，静态上完全自洽，但数据被打乱，端到端才炸（max|Δ| 不为 0）。
+        # 符号推演遇到数字维 / -1 会跳过 → 改用「造真张量执行」做量化推演。
         shape_bad = []
+        glue_symbols = self.shape_probe.symbols if self.shape_probe else None
         for m in mappings:
             if m.slot != "glue":
                 continue
-            issue = _glue_shape_issue(m)
+            issue = _glue_shape_issue(m, symbols=glue_symbols)
             if issue:
                 shape_bad.append(issue)
         checks.append(ContractCheck(
