@@ -99,12 +99,25 @@ def _apply_reshape(dims, target):
 
 
 def _glue_shape_issue(m, symbols: dict = None) -> str | None:
+    """验证 glue 段的形状正确性：统一用量化推演（真张量执行），无 symbols 时兜底用符号推演。
+
+    量化推演：把契约的符号维解析成具体数字 → 造真张量 → 按 op 执行 → 比对输出形状。
+    符号推演（兜底）：无 symbols 或不认识符号时，在标签层面对齐维数做推演。
+    """
     src, dst = _parse_contract(m.contract)
     if src is None or dst is None:
         return None
-    # 出现写死的数字维（1 / -1 / 7 …）时不做符号推演：无法判断它是 squeeze 还是真换序
-    if any(_is_literal_dim(d) for d in list(src) + list(dst)):
-        return _glue_shape_issue_concrete(m, symbols)
+
+    # 有 symbols 且能解析 → 统一走量化推演（真张量执行），
+    # 不区分有没有数字维 / -1，统一处理
+    err = _glue_shape_issue_concrete(m, src, dst, symbols)
+    if err is not None:
+        # 返回具体的错误字符串或 None（None 表示无法判定，降级到符号推演）
+        pass  # err 可能有真错误，也可能是 None（无法判定）
+    if err is not None:
+        return err
+
+    # 兜底：符号推演（无 symbols 或量化推演无法判定时）
     if not m.op:
         return (None if _expand_dims(list(src)) == _expand_dims(list(dst))
                 else f"{m.segment}: 声明 {m.contract} 变了形状，但没有给 op")
@@ -121,7 +134,8 @@ def _glue_shape_issue(m, symbols: dict = None) -> str | None:
         elif kind == "reshape":
             target = [str(t).replace(" ", "") for t in (op.get("shape") or [])]
             if any(_is_literal_dim(t) for t in target):
-                return _glue_shape_issue_concrete(m, symbols)
+                # 数字维无法符号推演，跳过
+                return None
             new = _apply_reshape(dims, target)
             if new is None:
                 return (f"{m.segment}: reshape {target} 不能由 {tuple(dims)} 连续合并/拆分得到"
@@ -132,29 +146,15 @@ def _glue_shape_issue(m, symbols: dict = None) -> str | None:
     return None
 
 
-def _glue_shape_issue_concrete(m, symbols: dict = None) -> str | None:
-    """当符号推演因数字维/-1 跳过时，改用"造真张量跑一遍"来验证 glue 段的形状正确性。
+def _glue_shape_issue_concrete(m, src, dst, symbols: dict = None) -> str | None:
+    """用量化推演（造真张量执行 op）验证 glue 段的形状正确性。
 
-    逻辑：
-    1. 把契约的符号维解析成具体数字（跟 shape_probe 一样，用 symbols）
-    2. 造一个该形状的随机张量
-    3. 按 op 列表逐个执行 torch.permute / torch.reshape
-    4. 比对最终形状与声明输出形状
-
-    返回 None 表示「无问题或无法判定」，返回 str 表示错误描述。
+    符号推演无法处理数字维 / -1，量化推演用真实数字执行，准确拦截语义错误。
+    返回 str 表示错误，None 表示无问题或无法判定（降级到符号推演）。
     """
-    if not m.op:
+    if not m.op or not symbols:
         return None
 
-    # 没有 symbols 时无法做量化推演，静默跳过
-    if not symbols:
-        return None
-
-    src, dst = _parse_contract(m.contract)
-    if src is None or dst is None:
-        return None
-
-    # 解析符号 → 具体数字
     def resolve(dims):
         out = []
         for d in dims:
@@ -189,7 +189,6 @@ def _glue_shape_issue_concrete(m, symbols: dict = None) -> str | None:
                 x = x.permute(*dims)
             elif kind == "reshape":
                 shape = op.get("shape", [])
-                # 把 shape 中的符号（如 "B*C"）解析成具体数字
                 concrete = []
                 for s in shape:
                     s = str(s).replace(" ", "")
@@ -202,10 +201,10 @@ def _glue_shape_issue_concrete(m, symbols: dict = None) -> str | None:
                     elif s in symbols:
                         concrete.append(int(symbols[s]))
                     else:
-                        return None  # 不认识的符号，无法量化推演
+                        return None
                 x = x.reshape(concrete)
             else:
-                return None  # 不认识的 op，跳过
+                return None
         got = tuple(x.shape)
     except Exception as e:
         return f"{m.segment}: glue 量化推演失败（{type(e).__name__}: {str(e)[:80]}）"
@@ -429,32 +428,21 @@ class LLMComponentImplementation(ComponentImplementation):
             "  3) glue 只在必要时插入：若上一段的输出与下一段的输入已经相同，两段直接相邻，不要插任何 glue。"
             "若不相同，则必须插一个 glue 段，且该 glue 的 (输入,输出) 正好补齐这个缺口"
             "（输入 == 上一段输出，输出 == 下一段输入）。\n"
-            "  4) **不要用 reshape 冒充语义操作**。glue（纯形状变换段）只允许两类操作：\n"
-            "     - permute：纯粹调换现有维度的顺序（不增不减）\n"
-            "     - reshape：合并/拆分相邻维度，或改变视图而不改变元素顺序\n"
-            "     当你需要「取张量的某一行/列」（如取 GRU 输出的最后时刻 `out[:,-1,:]`）、\n"
-            "     「索引切片」、「squeeze 掉大小为 1 的维」时，这些是**语义操作**，\n"
-            "     不能用 reshape 代替——reshape 只切分元素、不改变元素顺序，\n"
-            "     而索引切片只保留特定行、丢掉其他行。两者做的事完全不同。\n"
-            "     必须把语义操作**并入相邻的组件内部**，由组件的 forward 自己实现。\n"
-            "     举例：原模型 `out[:,-1,:] + linear_head` 应拆成同一个组件，\n"
-            "     在组件的 forward 里写 `x = x[:, -1, :]; return self.head(x)`，\n"
-            "     而不能在 glue 段写 `reshape [B*C, -1]` 冒充取最后一步。\n"
-            "  5) 若某组件在实现中产生了需要后续组件使用的状态（如 norm 的 means/stdev 被 denorm 使用），"
+            "  4) 若某组件在实现中产生了需要后续组件使用的状态（如 norm 的 means/stdev 被 denorm 使用），"
             "在产出段写 provides:[\"means\",\"stdev\"]，在消费段写 consumes:[\"means\",\"stdev\"]（名字与实例属性同名）；"
             "装配器会把产出方实例的同名属性交接给消费方实例。"
             "判定标准：只要某组件 forward 里读了 self.X、而 X 不是它自己在 __init__ 里创建的子模块/参数"
             "（例如「减去窗口最后值」的组件把 last 存起来、「加回最后值」的组件再读它），"
             "就必须在产出段 provides:[\"X\"]、消费段 consumes:[\"X\"]，否则运行时 X 根本没被设置。\n"
-            "  6) 每个 consumes 的名字必须由更早的段 provides 过。\n"
-            "  7) contract 只能使用标准维度符号：B、C、L、Np、d、H（通道独立折叠可用 B*C），"
+            "  5) 每个 consumes 的名字必须由更早的段 provides 过。\n"
+            "  6) contract 只能使用标准维度符号：B、C、L、Np、d、H（通道独立折叠可用 B*C），"
             "写成 (B,C,L)->(B*C,L) 这种形式；不要自造符号（如 CD/CI/eh 之类），"
             "否则相邻段的形状对不上，接不起来。\n"
-            "  8) 组件的输入形状就是它「吃进什么」：原模型中被该组件吸收的算子，视为已在组件内部实现，"
+            "  7) 组件的输入形状就是它「吃进什么」：原模型中被该组件吸收的算子，视为已在组件内部实现，"
             "前面不要再补 glue 去变换它。例如 channel_independence 声明 (B,L,C)->(B*C,L)，"
             "说明 permute(0,2,1)+通道折叠已在组件内部完成，前面**不要**再插 permute 段；"
             "此时若原模型的 norm 输出也是 (B,L,C)，两者直接相邻即可。\n"
-            "  9) 整条链的首末形状必须等于原模型的输入/输出：第一段的输入形状是 (B,L,C)，"
+            "  8) 整条链的首末形状必须等于原模型的输入/输出：第一段的输入形状是 (B,L,C)，"
             "最后一段的输出形状是 (B,H,C)。如果第一段组件声明吃 (B,C,L)，说明它没吸收输入 permute，"
             "前面必须补一个 (B,L,C)->(B,C,L) 的 glue；如果最后一段组件已经直接吐出 (B,H,C)，"
             "后面**不要**再补任何 permute（补了就成了 (B,C,H)，与原模型输出不一致）。\n"
