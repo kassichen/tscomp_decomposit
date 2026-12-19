@@ -1,4 +1,4 @@
-# ---- 本机配置 / 密钥（不要提交）----
+# ---- 密钥 / 本地配置 ----
 llm_config.json
 .env
 
@@ -12,44 +12,22 @@ venv/
 # ---- 系统 ----
 .DS_Store
 Thumbs.db
-.baseline_exp/
 
-# ---- WorkBuddy 本地数据（不提交）----
+# ---- WorkBuddy ----
 .workbuddy/
 
-# ---- 运行中间产物（不提交）----
+# ---- 运行中间产物 ----
+.baseline_exp/
 zoo/generated/
 zoo/runs/
 zoo/results/
 reports/runs/
-reports/gen_pdf.py
-reports/simsun.ttf
-reports/simsunb.ttf
-
-# ---- 调试与临时脚本（不提交）----
-zoo/debug_stage2.py
-decompositions/patchtst/run_stage1.py
-decompositions/patchtst/run_stage1_batch.py
-decompositions/patchtst/run_stage2_all.py
-decompositions/patchtst/run_stage2_nlinear.py
-decompositions/patchtst/run_stage2_patchtst.py
-run_phase1_raw.py
-run_phase2_raw.py
-
-# ---- 实验日志（不提交）----
-2026-12-18-framework-changes.md
-patchtst-decomposition-log.md
-work-report-2026-12-09-18.md
-
-# ---- LLM 运行产物（不提交）----
 decompositions/patchtst/generated_components/
 decompositions/patchtst/fixtures/stage1_dec18*/
 decompositions/patchtst/fixtures/stage2_dec18*/
 decompositions/patchtst/fixtures/stage2_all*/
 decompositions/patchtst/fixtures/stage2_*test*/
 
-# ---- 外部数据/论文（不提交）----
+# ---- 外部数据 ----
 *.pdf
 combinationts/
-"Wang 等 - 2026 - CombinationTS A modular framework for understanding time-series forecasting models.pdf"
-38662_TSCOMP_Agent_Automated_D.pdf
