@@ -1,1 +1,0 @@
-{"concerns": ["means/stdev 以普通属性（None）持有而非注册 buffer，state_dict 中不会出现，且若未在 forward 前由外部写入会直接抛 AttributeError/TypeError，缺少健壮性保障", "forward 未校验 self.means/self.stdev 是否为 None，也未校验其形状是否为 (B,1,C)，与声明的 (B,H,C) 输入约束缺少一致性检查", "使用 repeat 复制 stdev/means 而非广播，功能正确但产生额外内存开销，与源码内联实现一致但非最优", "configs 参数未使用，未从 configs 读取任何配置，若规划要求特定配置项则未对齐"]}

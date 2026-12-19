@@ -1,1 +1,0 @@
-{"concerns": ["平移项通过外部 set_last 注入且默认 None 时退化为恒等映射，未在 forward 中从输入或配置获取平移项，机制依赖隐式外部状态，无法保证“把平移项加回预测结果”在独立前向时成立", "set_last 注入的 last 形状 (B,1,C) 与 x 的 (B,H,C) 相加依赖广播，未做形状校验或显式扩展，若 last 形状不符会静默广播出错", "state_dict 无任何参数/缓冲区，last 未注册为 buffer，跨设备/跨批次复用或保存加载时平移项会丢失，与 NLinear 反归一化机制不一致", "configs 参数未使用，未体现规划中与上游 NLinear 平移项的对接约定（如从 configs 读取或注册 last），plan-code 一致性不足"]}

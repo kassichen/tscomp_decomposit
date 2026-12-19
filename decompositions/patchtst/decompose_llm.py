@@ -237,9 +237,9 @@ def main():
     #                   把源码全文拼进 prompt, 
     #                   JSON 对模型组件的语言文字描述结构化成字典
     # propose(evidence,pool) --规划组件 ：
-    #                   prompt = 识别出来的机制 + 11 个槽位（组件类别，带张量约束） + 粒度规则（拆解的约束，文字文本形式） +（实验组）41 个 key 清单，
+    #                   prompt = 识别出来的机制 + 5 个槽位（CombinationTS 五阶段：input_transform / embedding / encoder / decoder / output_transform，带张量约束） + 粒度规则（拆解的约束，文字文本形式） +（实验组）41 个 key 清单，
     #                   LLM 返回 JSON → _parse_proposal 转成 Proposal对象，包含模型名，组件声明列表，纯形状变换段，评审记录
-    # review(proposal) -- 确定性校验 ：对llm拆解出来的组件校验，槽位标签是否在11个规定的里面，对组件的代码来源标签role做检验（inplement-new，reuse），对backbone模型主干是否在已有槽位中
+    # review(proposal) -- 确定性校验 ：对llm拆解出来的组件校验，槽位标签是否在5个规定的里面（input_transform / embedding / encoder / decoder / output_transform），对组件的代码来源标签role做检验（inplement-new，reuse）
     # refine(proposal,evidence,concerns) --带问题重新规划:
     #                   prompt = 原 propose prompt + 组件机制 + 未通过的确定性校验
 
@@ -294,7 +294,7 @@ def main():
     # generate_forward_mappings(proposal)： 
     #                   llm生成forward每段映射， list[ForwardMapping] —— 一个 ForwardMapping 对象的列表，每个对象描述"原模型 forward 的一段映射到哪"
     #                   forwardmapping: forward段名，功能槽位，组件名，张量约束
-    # check_forward_mappings(proposal)： 11 项确定性兜底检查（槽位/组件引用/glue/glue 算子/
+    # check_forward_mappings(proposal)： 确定性兜底检查（槽位/组件引用/glue/glue 算子/
     #   glue 形状推演/覆盖/段间衔接/首末边界/组件形状与提案一致/跨段状态闭合/状态声明完整性）
     
     candidates = stage2.run(proposal, workspace)

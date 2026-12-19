@@ -1,8 +1,0 @@
-{
-  "component": "Backbone",
-  "slot": "backbone",
-  "contract": "(B*C,Np,d)->(B*C,Np,d)",
-  "reason": "首次生成",
-  "weight_map": {},
-  "version": 1
-}

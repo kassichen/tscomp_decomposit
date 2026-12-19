@@ -49,11 +49,10 @@ class DecompositionProposal:
         concerns: list[str] = []
         for c in proposal.components:
             if c.slot not in SLOT_BY_NAME:
-                concerns.append(f"[{c.name}] 槽位 {c.slot} 不在 11 个功能槽位中")
+                concerns.append(f"[{c.name}] 槽位 {c.slot} 不在 5 个功能槽位中"
+                                f"（input_transform / embedding / encoder / decoder / output_transform）")
             if c.role not in ("implement-new", "reuse"):
                 concerns.append(f"[{c.name}] role 非法: {c.role}")
-            if c.slot == "backbone" and not SLOT_BY_NAME[c.slot].is_backbone:
-                concerns.append(f"[{c.name}] backbone 是固定装配槽位，不应新增")
         return concerns
 
     def run(self, model, pool: dict) -> Proposal:

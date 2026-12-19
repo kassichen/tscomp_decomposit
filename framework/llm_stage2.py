@@ -37,6 +37,7 @@ def _parse_forward_mappings(obj) -> list[ForwardMapping]:
             component=m.get("component"),
             contract=m.get("contract", ""),
             op=m.get("op"),
+            inputs=m.get("inputs", ["output"]),
             provides=[str(k) for k in (m.get("provides") or [])],
             consumes=[str(k) for k in (m.get("consumes") or [])],
         ))
@@ -126,24 +127,119 @@ def _glue_shape_issue(m, symbols: dict = None) -> str | None:
         if not isinstance(op, dict):
             return None          # op 不是对象，由 fwm_glue_op 报错
         kind = op.get("op")
-        if kind == "permute":
-            d = op.get("dims") or []
-            if sorted(d) != list(range(len(dims))):
-                return f"{m.segment}: permute {d} 与当前维数 {len(dims)} 不匹配"
-            dims = [dims[i] for i in d]
-        elif kind == "reshape":
-            target = [str(t).replace(" ", "") for t in (op.get("shape") or [])]
-            if any(_is_literal_dim(t) for t in target):
-                # 数字维无法符号推演，跳过
-                return None
-            new = _apply_reshape(dims, target)
-            if new is None:
-                return (f"{m.segment}: reshape {target} 不能由 {tuple(dims)} 连续合并/拆分得到"
-                        f"（若要换维序，请改用 permute）")
-            dims = new
+        try:
+            dims = _symbolic_apply_op(kind, op, dims, m.segment)
+        except ValueError as e:
+            return str(e)
     if _expand_dims(dims) != _expand_dims(list(dst)):
         return f"{m.segment}: op 推演结果 {tuple(dims)} ≠ 声明输出 {tuple(dst)}"
     return None
+
+
+# 所有支持 glue 操作的符号推演（不依赖具体数值，只跟踪维度标签变化）
+_GLUE_SYMBOLIC_OPS = {
+    "permute", "transpose", "reshape", "unsqueeze", "squeeze",
+    "expand", "flatten", "unflatten", "view",
+    # cat/chunk/split/select/indexing/repeat/stack → 需要数值依赖，降级到量化推演
+    # add/mul/mul_by_state/add_by_state → 形状不变
+}
+
+
+def _symbolic_apply_op(kind: str, op: dict, dims: list, seg_name: str) -> list:
+    """符号推演：在维度标签层面跟踪一种 op 的形状变化。返回新的 dims 列表。
+
+    对于需要具体数值的 op（cat/chunk/split 等），抛出 ValueError 调用方降级到量化推演。
+    """
+    if kind == "permute":
+        d = op.get("dims") or []
+        if sorted(d) != list(range(len(dims))):
+            raise ValueError(f"{seg_name}: permute {d} 与当前维数 {len(dims)} 不匹配")
+        return [dims[i] for i in d]
+
+    if kind == "transpose":
+        d0, d1 = op["dim0"], op["dim1"]
+        out = list(dims)
+        out[d0], out[d1] = out[d1], out[d0]
+        return out
+
+    if kind == "reshape":
+        target = [str(t).replace(" ", "") for t in (op.get("shape") or [])]
+        if any(_is_literal_dim(t) for t in target):
+            raise ValueError(f"{seg_name}: reshape 含数字维 {target}，降级到量化推演")
+        new = _apply_reshape(dims, target)
+        if new is None:
+            raise ValueError(f"{seg_name}: reshape {target} 不能由 {tuple(dims)} "
+                             f"连续合并/拆分得到（若要换维序，请改用 permute/transpose）")
+        return new
+
+    if kind == "view":
+        target = [str(t).replace(" ", "") for t in (op.get("shape") or [])]
+        if any(_is_literal_dim(t) for t in target):
+            raise ValueError(f"{seg_name}: view 含数字维 {target}，降级到量化推演")
+        new = _apply_reshape(dims, target)
+        if new is None:
+            raise ValueError(f"{seg_name}: view {target} 不能由 {tuple(dims)} 连续合并/拆分得到")
+        return new
+
+    if kind == "unsqueeze":
+        dim = op.get("dim", -1)
+        ndim = len(dims)
+        dim = dim if dim >= 0 else ndim + 1  # unsqueeze 可以插在末尾+1
+        out = list(dims)
+        out.insert(dim, "1")
+        return out
+
+    if kind == "squeeze":
+        dim = op.get("dim", None)
+        if dim is None:
+            return [d for d in dims if d != "1"]
+        ndim = len(dims)
+        dim = dim if dim >= 0 else ndim + dim
+        if dim < len(dims) and dims[dim] == "1":
+            out = list(dims)
+            out.pop(dim)
+            return out
+        return list(dims)  # squeeze 非 1 的维无效，形状不变
+
+    if kind == "expand":
+        # expand 不改变操作数的维数，只是把 1 扩展成 n
+        target = [str(t).replace(" ", "") for t in (op.get("shape") or [])]
+        if len(target) != len(dims):
+            raise ValueError(f"{seg_name}: expand {target} 维数 {len(target)} ≠ 当前 {len(dims)}")
+        # 符号推演：expand 的维数标签和 dims 相同（只是"数值"变了，标签不变）
+        return list(dims)
+
+    if kind == "flatten":
+        s = op.get("start_dim", 0)
+        e = op.get("end_dim", -1)
+        ndim = len(dims)
+        s = s if s >= 0 else ndim + s
+        e = e if e >= 0 else ndim + e
+        if s >= ndim or e >= ndim or s > e:
+            raise ValueError(f"{seg_name}: flatten start={s} end={e} 越界 (ndim={ndim})")
+        merged = "*".join(dims[s:e + 1])
+        out = dims[:s] + [merged] + dims[e + 1:]
+        return out
+
+    if kind == "unflatten":
+        s = op.get("dim", 0)
+        ndim = len(dims)
+        s = s if s >= 0 else ndim + s
+        target = [str(t).replace(" ", "") for t in (op.get("shape") or [])]
+        if s >= ndim:
+            raise ValueError(f"{seg_name}: unflatten dim={op.get('dim')} 越界 (ndim={ndim})")
+        out = dims[:s] + target + dims[s + 1:]
+        return out
+
+    if kind in ("contiguous",):
+        return list(dims)
+
+    # 形状不变的操作
+    if kind in ("add", "mul", "add_by_state", "mul_by_state"):
+        return list(dims)
+
+    # 需要数值计算的操作，符号推演无能力处理，抛给量化推演
+    raise ValueError(f"{seg_name}: {kind} 需要量化推演，降级到真张量执行")
 
 
 def _glue_shape_issue_concrete(m, src, dst, symbols: dict = None) -> str | None:
@@ -184,27 +280,7 @@ def _glue_shape_issue_concrete(m, src, dst, symbols: dict = None) -> str | None:
             if not isinstance(op, dict):
                 return None
             kind = op.get("op")
-            if kind == "permute":
-                dims = op.get("dims", [])
-                x = x.permute(*dims)
-            elif kind == "reshape":
-                shape = op.get("shape", [])
-                concrete = []
-                for s in shape:
-                    s = str(s).replace(" ", "")
-                    if s == "-1" or s == "- 1":
-                        concrete.append(-1)
-                    elif s.lstrip("-").isdigit():
-                        concrete.append(int(s))
-                    elif s == "B*C":
-                        concrete.append(int(symbols["B"]) * int(symbols["C"]))
-                    elif s in symbols:
-                        concrete.append(int(symbols[s]))
-                    else:
-                        return None
-                x = x.reshape(concrete)
-            else:
-                return None
+            x = _concrete_apply_op(kind, op, x, symbols, m.segment)
         got = tuple(x.shape)
     except Exception as e:
         return f"{m.segment}: glue 量化推演失败（{type(e).__name__}: {str(e)[:80]}）"
@@ -213,6 +289,73 @@ def _glue_shape_issue_concrete(m, src, dst, symbols: dict = None) -> str | None:
         return (f"{m.segment}: glue 量化推演结果 {got} ≠ 声明输出 {want_out}"
                 f"（操作: {[o.get('op', '?') for o in m.op]}）")
     return None
+
+
+def _concrete_apply_op(kind: str, op: dict, x, symbols: dict, seg_name: str):
+    """量化推演：在真实张量上执行一种 glue 操作，返回处理后的张量。
+
+    支持所有 glue 操作。需要符号→数值解析的，查 symbols dict。
+    """
+    def resolve_shape(shape_spec):
+        concrete = []
+        for s in shape_spec:
+            s = str(s).replace(" ", "")
+            if s == "-1" or s == "- 1":
+                concrete.append(-1)
+            elif s.lstrip("-").isdigit():
+                concrete.append(int(s))
+            elif s == "B*C":
+                concrete.append(int(symbols["B"]) * int(symbols["C"]))
+            elif s in symbols:
+                concrete.append(int(symbols[s]))
+            else:
+                raise ValueError(f"无法解析形状符号: {s}")
+        return concrete
+
+    if kind == "permute":
+        return x.permute(*op["dims"])
+    elif kind == "transpose":
+        return x.transpose(op["dim0"], op["dim1"])
+    elif kind == "reshape":
+        return x.reshape(resolve_shape(op["shape"]))
+    elif kind == "view":
+        return x.view(resolve_shape(op["shape"]))
+    elif kind == "unsqueeze":
+        return x.unsqueeze(op["dim"])
+    elif kind == "squeeze":
+        return x.squeeze(op.get("dim"))
+    elif kind == "expand":
+        return x.expand(*resolve_shape(op["shape"]))
+    elif kind == "contiguous":
+        return x.contiguous()
+    elif kind == "flatten":
+        return x.flatten(start_dim=op.get("start_dim", 0), end_dim=op.get("end_dim", -1))
+    elif kind == "unflatten":
+        return x.unflatten(op["dim"], resolve_shape(op["shape"]))
+    elif kind == "select":
+        return x.select(dim=op["dim"], index=op["index"])
+    elif kind == "indexing":
+        slices = [slice(None)] * x.ndim
+        for i, idx in enumerate(op["indices"]):
+            slices[i] = slice(0, idx + 1) if isinstance(idx, int) else idx
+        return x[tuple(slices)]
+    elif kind == "repeat":
+        return x.repeat(*op["times"])
+    elif kind == "chunk":
+        chunks = x.chunk(op["chunks"], dim=op.get("dim", -1))
+        idx = op.get("index", 0)
+        return chunks[idx]
+    elif kind == "split":
+        parts = x.split(op["split_size"], dim=op.get("dim", -1))
+        idx = op.get("index", 0)
+        return parts[idx]
+    elif kind in ("contiguous",):
+        return x.contiguous()
+    # 形状不变的操作
+    elif kind in ("add", "mul", "add_by_state", "mul_by_state"):
+        return x  # 量化推演只关心形状，不关心数值
+    else:
+        raise ValueError(f"量化推演不支持的操作: {kind}")
 
 
 class LLMComponentImplementation(ComponentImplementation):
@@ -269,6 +412,10 @@ class LLMComponentImplementation(ComponentImplementation):
             "你是模型拆解 Agent 的「实现者」(Agentimp)。"
             "根据组件划分与源码，生成一个可直接运行的 PyTorch 组件（自包含 nn.Module）。"
             "只输出一个 JSON 对象：{\"code\": \"<完整 Python 代码字符串>\"}。"
+            "注意：如果原模型中的该组件 forward 返回 tuple（如 (x, mask) 或 (output, hidden)），"
+            "你的 forward 也必须返回相同的 tuple；不要强行解包成单个张量。"
+            "组件内部实现的 permute/reshape/transpose 等形状变换是该组件内部的自由行为，"
+            "不要在组件外部再通过 glue 重复做相同的变换。"
         )
 
     def _source_text(self) -> str:
@@ -292,6 +439,10 @@ class LLMComponentImplementation(ComponentImplementation):
                 "类名必须与下面「本次任务」中给出的组件名逐字相同。\n"
                 "forward 的签名必须是 forward(self, x)，只接收一个张量参数；不要额外位置参数"
                 "（例如 forward(self, x, b, c) 不行），所需维度从 configs 或张量形状自行推出。\n"
+                "注意：如果原模型中的该组件 forward 返回 tuple，你的 forward 也必须返回同样的 tuple；"
+                "不要强行解包成单个张量。\n"
+                "组件内部实现的 permute/reshape/transpose 等形状变换是该组件内部的自由行为，"
+                "无需在组件外部再通过 glue 重复做相同的变换。\n"
                 "组件内部必须完整复现原模块的算子，包括激活函数（GELU/ReLU）、残差、dropout；"
                 "激活函数属于组件机制，不能放到 glue 段（glue 只允许 permute/reshape 这类纯形状变换）。\n"
                 "同时显式给出 weight_map：把每个原模型 state_dict key 映射到你生成的组件内部的 "
@@ -355,11 +506,20 @@ class LLMComponentImplementation(ComponentImplementation):
         parts.append(f"\n源码：\n{self._source_text()}")
         parts.append(
             f"\n要求：生成一个名为 `{spec.name}` 的类，构造函数 `__init__(self, configs)`，"
-            "实现该组件的 forward。同时显式给出 weight_map："
-            "把每个原模型 state_dict key 映射到你生成的组件内部的 state_dict key"
-            "（因为你才知道内部参数怎么命名）。"
-            "只输出 JSON：{\"code\": \"<完整 Python 代码>\", \"weight_map\": {\"<原模型 key>\": \"<组件内部 key>\", ...}}"
+            "实现该组件的 forward。"
         )
+        if self.use_weight_structure:
+            parts.append(
+                "同时显式给出 weight_map：把每个原模型 state_dict key 映射到你生成的组件内部"
+                "的 state_dict key（因为你才知道内部参数怎么命名）。"
+                "只输出 JSON：{\"code\": \"<完整 Python 代码>\", \"weight_map\": {\"<原模型 key>\": \"<组件内部 key>\", ...}}"
+            )
+        else:
+            parts.append(
+                "如果组件的 forward 中有可学习参数，可选地给出 weight_map："
+                "{\"code\": \"...\", \"weight_map\": {\"<原模型 key>\": \"<组件内部 key>\", ...}}；"
+                "weight_map 可为空对象 {}（阶段三会自动做前缀匹配对齐）。"
+            )
         return "\n\n".join(parts)
 
     def _impl_user(self, spec) -> str:
@@ -371,6 +531,9 @@ class LLMComponentImplementation(ComponentImplementation):
         return (
             "你是模型拆解 Agent 的「实现者」(Agentimp)。"
             "产出 forwardMappings：覆盖原模型 forward 的每一段，标为组件或 glue。"
+            "关键格式要求：op 字段的类型必须是列表（数组），"
+            "即使只有一个 glue 操作也写成 [{...}] 而不是 {...}。"
+            "provides 和 consumes 必须是字符串列表 ['means', 'stdev'] 或省略（不要写成对象或 null）。"
             "只输出一个 JSON 对象。"
         )
 
@@ -413,10 +576,21 @@ class LLMComponentImplementation(ComponentImplementation):
             f"{self._forward_hint(proposal)}\n"
             "原模型 forward 的关键段（norm/denorm、input projection、embedding、backbone body、"
             "branches、residual、reshape、decoder、head）每一段都要映射。"
-            "reshape/permute 这类只改形状、不改语义的段标为 glue（component=null）。"
-            "glue 段必须给出可执行的操作 op（这样装配器才能执行）：\n"
+            "reshape/permute/transpose/squeeze 等只改形状或选择索引、不改语义的段标为 glue（component=null）。\n"
+            "glue 段必须给出可执行的操作 op（这样装配器才能执行）；支持的 op 类型：\n"
             "  - permute 转置：{\"op\":\"permute\",\"dims\":[0,2,1]}\n"
+            "  - transpose 交换两维：{\"op\":\"transpose\",\"dim0\":1,\"dim1\":2}\n"
             "  - reshape 变形：{\"op\":\"reshape\",\"shape\":[\"B\",\"C\",\"Np\",\"d\"]}（符号 B/C/Np/d/H/L 用字符串，派生维度用 -1）\n"
+            "  - unsqueeze 增维：{\"op\":\"unsqueeze\",\"dim\":-1}\n"
+            "  - squeeze 减维：{\"op\":\"squeeze\",\"dim\":-1}\n"
+            "  - expand 扩展：{\"op\":\"expand\",\"shape\":[\"B\",\"C\",\"H\"]}\n"
+            "  - flatten 展平：{\"op\":\"flatten\",\"start_dim\":2,\"end_dim\":-1}\n"
+            "  - unflatten 恢复：{\"op\":\"unflatten\",\"dim\":2,\"shape\":[\"Np\",\"d\"]}\n"
+            "  - select 选索引维：{\"op\":\"select\",\"dim\":2,\"index\":0}\n"
+            "  - indexing 选前几行：{\"op\":\"indexing\",\"indices\":[0,1,2]}\n"
+            "  - repeat 重复：{\"op\":\"repeat\",\"times\":[1,1,2]}\n"
+            "  - chunk 切分：{\"op\":\"chunk\",\"chunks\":2,\"dim\":-1,\"index\":0}\n"
+            "  - split 分割：{\"op\":\"split\",\"split_size\":128,\"dim\":-1,\"index\":0}\n"
             "  - 一个 glue 段若有多个操作，op 用列表：[{...},{...}]\n"
             "组件段 op 为 null。\n"
             "硬约束（会被确定性检查，不通过要重做）：\n"
@@ -455,16 +629,32 @@ class LLMComponentImplementation(ComponentImplementation):
             "     这两步可以写在**同一个 glue 段**的 op 列表里，此时该段的 contract 直接写整段的结果"
             "（如 (B*C,H)->(B,H,C)），装配器按 op 列表顺序执行。"
             "注意 (B*C,H) 不能直接 permute 成 (B,H,C)（2 维 permute 还是 2 维，维数不会增加）。\n"
+            "  11) 组件段的 inputs 说明该组件 forward 的输入来源（默认省略或写 [\"output\"]）：\n"
+            "      - [\"output\"]: 取上一段的输出（默认，绝大多数情况）\n"
+            "      - [\"x\"]: 取原始模型输入 x\n"
+            "      - [\"x\", \"x_mark\"]: 取原始模型的多个输入\n"
+            "      - [\"state\", \"trend\"]: 从跨段状态总线取\n"
+            "      例如组件 forward(self, x, x_mark) 在 forward 里既用了上一段的输出又用了 x_mark，\n"
+            "      则写 inputs: [\"output\", \"x_mark\"]，装配器按顺序传参。\n"
+            "      写错 inputs 会导致组件拿不到正确输入（TypeError），所以务必准确。\n"
             "只输出 JSON，格式：\n"
             '{"mappings": [{"segment": "<段名>", "slot": "<槽位名或glue>", "component": "<组件名或null>", '
-            '"contract": "<张量形状约束，写成 输入形状->输出形状>", "op": <glue 操作列表或 null>, '
-            '"provides": [<状态名>] 或省略, "consumes": [<状态名>] 或省略}]}'
+            '"contract": "<张量形状约束，写成 输入形状->输出形状>", '
+            '"op": [{"op": "<操作名>", ...}] 或 null（组件段为 null，glue 段必须为数组，即使只有一个操作）}, '
+            '"inputs": ["output"] 或 ["output", "x_mark"] 等, '
+            '"provides": ["<状态名>", ...] 或省略（必须为字符串数组，不能是对象或单字符串）, '
+            '"consumes": ["<状态名>", ...] 或省略}]}'
             + fail_part
         )
 
     # ---------------------------------------------------------------- 决策
     def _generate_component(self, spec, extra: str = ""):
-        """生成组件代码 + weight_map（原模型 key → 组件内部 key）。"""
+        """生成组件代码 + 可选的 weight_map（原模型 key → 组件内部 key）。
+
+        weight_map 变为可选：
+        - 启用 use_weight_structure 时，要求 LLM 显式给出 weight_map
+        - 未启用时，weight_map 可为空（由自动前缀匹配在阶段三兜底）
+        """
         last = None
         for attempt in range(self.parse_retries + 1):
             try:
@@ -606,25 +796,49 @@ class LLMComponentImplementation(ComponentImplementation):
         checks.append(ContractCheck("fwm_glue", not bad_glue,
                                     f"glue 段不应有组件: {bad_glue}" if bad_glue else "glue 段无组件"))
 
-        # glue 只能是纯形状变换（permute / reshape）。
-        # 把 GELU / 加法 / 归一化塞进 glue，等于让装配器执行没有组件声明的算子，
-        # 既不可验证，也会在运行时直接抛「未知 glue 操作」。
+        # 允许的 glue 算子集合（扩展集：纯形状变换 + 简单代数运算）
+        # 注意：涉及语义的算子（GELU、归一化、加法加权等）仍禁止放进 glue，
+        # 但简单的 add/mul 和形状/索引操作是 glue 的合理范围。
+        _ALLOWED_GLUE_OPS = frozenset({
+            "permute", "transpose", "reshape", "unsqueeze", "squeeze",
+            "expand", "contiguous", "view", "flatten", "unflatten",
+            "select", "indexing", "repeat", "chunk", "split", "cat", "stack",
+            "add", "mul", "add_by_state", "mul_by_state",
+        })
+        # 对需要特定参数的操作做参数完整性检查
+        _OP_PARAM_CHECKS = {
+            "permute":  ("dims",),
+            "transpose": ("dim0", "dim1"),
+            "reshape":  ("shape",),
+            "view":     ("shape",),
+            "expand":   ("shape",),
+            "unflatten": ("dim", "shape"),
+            "unsqueeze": ("dim",),
+            "select":   ("dim", "index"),
+            "chunk":    ("chunks",),
+            "split":    ("split_size",),
+            "cat":      ("dim",),
+        }
         bad_op = []
         for m in mappings:
             if m.slot != "glue":
                 continue
             for op in m.op or []:
+                if not isinstance(op, dict):
+                    bad_op.append(f"{m.segment}: op 不是对象（{type(op).__name__}）")
+                    continue
                 kind = op.get("op") if isinstance(op, dict) else None
-                if kind not in ("permute", "reshape"):
-                    bad_op.append(f"{m.segment}: {kind}")
-                elif kind == "permute" and not isinstance(op.get("dims"), list):
-                    bad_op.append(f"{m.segment}: permute 缺 dims")
-                elif kind == "reshape" and not isinstance(op.get("shape"), list):
-                    bad_op.append(f"{m.segment}: reshape 缺 shape")
+                if kind not in _ALLOWED_GLUE_OPS:
+                    bad_op.append(f"{m.segment}: 不允许的 glue 操作 '{kind}'（"
+                                  f"只允许: {sorted(_ALLOWED_GLUE_OPS)}）")
+                elif kind in _OP_PARAM_CHECKS:
+                    for param in _OP_PARAM_CHECKS[kind]:
+                        if param not in op:
+                            bad_op.append(f"{m.segment}: {kind} 缺必要参数 '{param}'")
         checks.append(ContractCheck(
             "fwm_glue_op", not bad_op,
-            f"glue 只允许 permute/reshape（其余算子必须由组件实现）: {bad_op[:5]}"
-            if bad_op else "glue 全部是纯形状变换"))
+            f"glue 操作不合法: {bad_op[:5]}"
+            if bad_op else "glue 操作全部合法"))
 
         # glue 的形状语义：按 op 逐步推演，最终形状必须等于声明的输出形状。
         # 关键是挡住「用 reshape 冒充转置」——(B,L,C) reshape 成 (B,C,L) 元素个数对得上、
@@ -732,12 +946,35 @@ class LLMComponentImplementation(ComponentImplementation):
             f"组件需要外部状态但分段表没声明: {undeclared[:5]}" if undeclared
             else (f"{len(self._probe_state)} 个需要外部状态的组件都已声明 consumes"
                   if self._probe_state else "无组件需要外部状态")))
+
+        # inputs 合法性检查：非 glue 段必须有合法的 inputs
+        bad_inputs = []
+        for m in mappings:
+            if m.slot == "glue":
+                continue
+            if not m.inputs:
+                bad_inputs.append(f"{m.segment}({m.component}): inputs 为空")
+                continue
+            for inp in m.inputs:
+                if inp == "output":
+                    continue  # output = 取上一段输出，总是合法
+                if inp.startswith("state."):
+                    continue  # state.X = 从跨段状态总线取
+                # 否则 inp 应该是原始模型输入（先验已知的合法输入名）
+                # 运行时才知道具体有哪些原始输入，这里只检查字段类型
+                if not isinstance(inp, str) or not inp.strip():
+                    bad_inputs.append(f"{m.segment}({m.component}): 非法 inputs 条目 '{inp}'")
+        checks.append(ContractCheck(
+            "fwm_inputs", not bad_inputs,
+            f"inputs 不合法: {bad_inputs[:5]}" if bad_inputs
+            else f"{len(mappings)} 段 inputs 声明合法"))
+
         return checks
 
     def generate_forward_mappings(self, proposal: Proposal) -> list[ForwardMapping]:
         """Agentimp 的第二个产出：ForwardMapping 列表（forward 每段 → 组件/glue）。
 
-        生成后立即跑 11 项确定性检查（槽位/组件引用/glue/glue 算子/glue 形状推演/覆盖/
+        生成后立即跑确定性检查（槽位/组件引用/glue/glue 算子/glue 形状推演/覆盖/
         段间衔接/首末边界/组件形状与提案一致/跨段状态闭合/状态声明完整性），
         不达标把失败详情喂回重生成。
         """
@@ -825,12 +1062,19 @@ class LLMComponentImplementation(ComponentImplementation):
             f"张量形状约束：{cand.spec.contract}",
         ]
         if self.use_weight_structure:
-            parts.append(f"必须对齐的 state_dict key：\n" +
-                         "\n".join(f"- {k}" for k in cand.spec.weight_keys))
+            if cand.spec.weight_keys:
+                parts.append(f"必须对齐的 state_dict key：\n" +
+                             "\n".join(f"- {k}" for k in cand.spec.weight_keys))
+            else:
+                parts.append(
+                    "该组件没有可学习参数（weight_keys 为空列表 []），"
+                    "代码中不应添加任何 nn.Parameter、nn.Linear、nn.BatchNorm1d 等可学习模块；"
+                    "只需实现 pure computation（加减乘除、permute/reshape 等不含参数的操作）。"
+                )
         parts.append(f"生成的代码：\n```python\n{code}\n```")
         parts.append(
             "评审要点：机制是否实现正确、输入/输出形状是否与声明的约束一致"
-            + ("、参数命名/形状是否与 weight_keys 对齐" if self.use_weight_structure else "")
+            + ("、注意 weight_keys=[] 的组件不应有任何参数" if self.use_weight_structure else "")
             + "。"
         )
         return "\n\n".join(parts)

@@ -90,7 +90,17 @@ class ShapeProbe:
         return comp_cls(cfg)
 
     # ---------------------------------------------------------------- 主入口
-    def probe(self, comp_cls, contract: str, name: str = "") -> ProbeResult:
+    def probe(self, comp_cls, contract: str, name: str = "",
+              forward_args: dict | None = None) -> ProbeResult:
+        """探测一个组件，按声明形状跑 forward。
+
+        Args:
+            comp_cls: 组件类
+            contract: 形状约束，如 "(B,L,C)->(B*C,L)"
+            name: 组件名（日志用）
+            forward_args: 多参数 forward 的额外参数（如 {"x_mark": ..., "dec_inp": ...}）；
+                          为 None 时只传 x。
+        """
         src, dst = parse_contract(contract or "")
         if src is None:
             return ProbeResult("not_probeable",
@@ -122,7 +132,18 @@ class ShapeProbe:
         x = self._rand(want_in)
         try:
             with torch.no_grad():
-                out = inst(x)
+                if forward_args:
+                    # 多参数组件：把 x 作为主输入，合并额外参数
+                    call_args = dict(forward_args)
+                    # 找第一个未命名的张量参数位置——如果组件的第一个参数名已知就传
+                    if "x" in call_args:
+                        call_args["x"] = x
+                    else:
+                        # 尝试找到第一个 tensor 参数
+                        call_args["x"] = x
+                    out = inst(**call_args)
+                else:
+                    out = inst(x)
         except Exception as e:  # noqa: BLE001
             msg = str(e)
             # 需要外部状态的三类表现：
@@ -165,9 +186,11 @@ class ShapeProbe:
         return ProbeResult("ok", f"{want_in} -> {got} 前向形状一致{note}",
                            want_in, got, want_out, extra=extra or {})
 
-    def as_check(self, comp_cls, contract: str, name: str = "", check_name: str = "shape_run"):
+    def as_check(self, comp_cls, contract: str, name: str = "",
+                 check_name: str = "shape_run", forward_args: dict | None = None):
         """探测并把结果包成 ContractCheck（供 contract_checks 直接并入 cand.checks）。"""
-        return self.to_check(self.probe(comp_cls, contract, name), check_name)
+        return self.to_check(self.probe(comp_cls, contract, name, forward_args=forward_args),
+                             check_name)
 
     def to_check(self, res: ProbeResult, check_name: str = "shape_run"):
         """ProbeResult -> ContractCheck（已探测过时用，避免重复实例化）。"""

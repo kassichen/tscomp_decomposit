@@ -1,1 +1,0 @@
-{"concerns": ["输出形状与声明的 (B,C,L)->(B,C,L) 约束不一致：forward 将输入视为 (B,L,C)，permute 后卷积得到 (B,C,L)，最后又 permute 回 (B,L,C)，实际返回 (B,L,C) 而非 (B,C,L)", "规划未提及激活函数，但代码在卷积后加了 F.gelu，属于额外机制，可能偏离规划描述", "padding=2 与 kernel=3、dilation=2 组合确实保持长度（L_out = L + 2*2 - 2*(3-1) - 1 + 1 = L），该点正确；但需确认输入布局假设与调用方一致，否则 permute 语义错误"]}

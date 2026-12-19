@@ -1,1 +1,0 @@
-{"code": "import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass gelu_activation(nn.Module):\n    \"\"\"GELU activation applied element-wise to the hidden representation.\"\"\"\n\n    def __init__(self, configs):\n        super().__init__()\n\n    def forward(self, x):\n        return F.gelu(x)\n", "weight_map": {}}

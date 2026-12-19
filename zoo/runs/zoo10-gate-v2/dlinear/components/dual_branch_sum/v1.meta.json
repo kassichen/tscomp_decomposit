@@ -1,8 +1,0 @@
-{
-  "component": "dual_branch_sum",
-  "slot": "attention_fusion",
-  "contract": "(B*C,H)->(B*C,H)",
-  "reason": "首次生成",
-  "weight_map": {},
-  "version": 1
-}

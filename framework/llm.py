@@ -16,7 +16,7 @@
 
 自检（不跑整个实验也能验证连通性，无需安装 torch）：
     python framework/llm.py --check
-    python framework/llm.py --check --provider openai --base-url https://api.deepseek.com/v1
+    python framework/llm.py --check --provider openai --base-url https://newapi.sufe.edu.cn/v1
     python framework/llm.py --print-config
 """
 
@@ -40,12 +40,12 @@ CONFIG_PATH = Path(__file__).resolve().parent.parent / "llm_config.json"
 PROVIDERS = ("anthropic", "openai")
 
 DEFAULT_BASE_URL = {
-    "anthropic": "https://api.deepseek.com/anthropic",
-    "openai": "https://api.deepseek.com/v1",
+    "anthropic": "https://newapi.sufe.edu.cn/v1",
+    "openai": "https://newapi.sufe.edu.cn/v1",
 }
 DEFAULT_MODEL = {
-    "anthropic": "deepseek-v4-pro",
-    "openai": "deepseek-chat",
+    "anthropic": "deepseek-v4-flash",
+    "openai": "deepseek-v4-flash",
 }
 # 提供方专属环境变量（按优先级排列）
 ENV_FOR_PROVIDER = {

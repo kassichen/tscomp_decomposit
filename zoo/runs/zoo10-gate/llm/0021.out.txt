@@ -1,1 +1,0 @@
-{"concerns": ["forward 完全忽略输入 x，直接对 __init__ 中置为 None 的 self.trend_pred 和 self.seasonal_pred 相加，运行时会抛 TypeError，机制未实现", "未定义趋势/季节两路预测的来源（无子模块或参数），无法产生 (B,H,C) 的两路输出，形状约束无法验证", "state_dict 中无任何可训练参数或子模块 key，与声明的 weight_keys 对齐要求不符（若期望有参数则缺失）", "输入 x 未被使用，输入输出形状一致性无法保证"]}

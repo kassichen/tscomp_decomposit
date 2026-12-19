@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>TSCOMP-Agent 框架阶段性工作汇报</title>
+<style>
+@page { size: A4; margin: 2.5cm 2cm; }
+body { font-family: SimSun, 'Noto Serif CJK SC', serif; font-size: 12pt; line-height: 1.8; color: #222; max-width: 800px; margin: 0 auto; padding: 2em; }
+h1 { font-size: 18pt; text-align: center; margin-bottom: 1.5em; }
+h2 { font-size: 15pt; margin-top: 1.5em; border-bottom: 1.5px solid #333; padding-bottom: 4px; }
+h3 { font-size: 13pt; margin-top: 1em; }
+p { margin: 0.5em 0; text-align: justify; }
+table { border-collapse: collapse; width: 100%; margin: 0.8em 0; font-size: 10.5pt; }
+th, td { border: 1px solid #666; padding: 5px 10px; text-align: left; }
+th { background: #f0f0f0; font-weight: bold; }
+code { font-family: Consolas, 'Courier New', monospace; font-size: 10pt; background: #f5f5f5; padding: 1px 4px; border-radius: 2px; }
+pre { background: #f5f5f5; padding: 10px; font-size: 9.5pt; border: 1px solid #ddd; overflow-x: auto; }
+hr { border: none; border-top: 1px solid #ccc; margin: 1.5em 0; }
+</style>
+</head>
+<body>
+<h1>TSCOMP-Agent 框架阶段性工作汇报（2026-12-18）</h1>
+<h2>项目概述</h2>
+<p>基于 TSCOMP-Agent 方法论的时序模型自动拆解框架，通过三阶段流水线将复杂时序预测模型的结构化 forward 计算图自主拆解为可独立验证的语义组件群：</p>
+<ol>
+<li><strong>阶段一（Decomposition Proposal）</strong> —— LLM 读取模型源码，识别独立计算机制，输出组件划分方案与张量形状约束（tensor shape contracts）</li>
+<li><strong>阶段二（Component Implementation）</strong> —— LLM 为每个组件生成可实例化的 PyTorch 模块代码 + 装配分段表（forward mappings），经确定性检查验证（语法、导入、注册、前向形状一致性）</li>
+<li><strong>阶段三（Reassembly &amp; Numerical Verification）</strong> —— 装配器按分段表组装组件、灌入原模型权重，以 <code>torch.allclose(atol=1e-5, rtol=1e-4)</code> 判定数值等价性</li>
+</ol>
+<h3>五阶段槽位定义</h3>
+<p>阶段一输出的分解方案受限于一组固定的标准化接口（即槽位），每个槽位对应 CombinationTS 论文中的一个正交阶段：</p>
+<table>
+<thead>
+<tr>
+<th>槽位</th>
+<th>参考形状</th>
+<th>功能描述</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>input_transform</code></td>
+<td><code>(B,L,C)-&gt;(B,L,C)</code></td>
+<td>输入变换：注入结构先验（RevIN 归一化、季节分解、去趋势等），形状不变</td>
+</tr>
+<tr>
+<td><code>embedding</code></td>
+<td><code>(B,L,C)-&gt;(B*C,Np,d)</code></td>
+<td>视图嵌入：决定 tokenization 策略（patch/variate/point-wise），将输入投影到隐空间</td>
+</tr>
+<tr>
+<td><code>encoder</code></td>
+<td><code>(B*C,Np,d)-&gt;(B*C,Np,d)</code></td>
+<td>编码器：在隐张量上做 token 间交互（Attention/MLP/Identity），形状不变</td>
+</tr>
+<tr>
+<td><code>decoder</code></td>
+<td><code>(B*C,Np,d)-&gt;(B,H,C)</code></td>
+<td>解码器：将处理后的隐特征投影到预测长度，展开折叠的通道维</td>
+</tr>
+<tr>
+<td><code>output_transform</code></td>
+<td><code>(B,H,C)-&gt;(B,H,C)</code></td>
+<td>输出变换：输入变换的逆操作（逆归一化、加回趋势等），形状不变</td>
+</tr>
+</tbody>
+</table>
+<p>组件划分的粒度约束包括：每个组件对应一个独立计算机制；不将纯形状变换（reshape/permute）独立为组件；不跨槽位打包多个机制。</p>
+<hr />
+<h2>测试模型</h2>
+<p>实验选取了 5 个来自长程时间序列预测领域的代表性模型，涵盖三类计算范式：</p>
+<table>
+<thead>
+<tr>
+<th>类别</th>
+<th>模型</th>
+<th>核心计算机制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>线性</td>
+<td>DLinear, NLinear</td>
+<td>趋势-季节分解后双线性、去基线后线性</td>
+</tr>
+<tr>
+<td>MLP</td>
+<td>TSMixer</td>
+<td>时间混合-通道混合交替</td>
+</tr>
+<tr>
+<td>Transformer</td>
+<td>iTransformer, PatchTST</td>
+<td>反转注意力（变量作 token）、patch 分词</td>
+</tr>
+</tbody>
+</table>
+<p>统一实验配置：seq_len=96, pred_len=24, enc_in=7, d_model=32。</p>
+<hr />
+<h2>Prompt 修复：阶段一三处系统性缺陷</h2>
+<p>基于上述 5 个模型的阶段一回归测试识别并修复。</p>
+<p><strong>问题 A — contract-glue 边界混淆（4/5 模型）</strong>
+LLM 在 glue 列表中用自然语言描述形状变换，而 <code>check_contract_continuity</code> 仅解析 contract 字段的维度标签。两者语义脱节导致 refine 无法收敛。</p>
+<p>修复：system prompt 要求 glue 使用精确形状格式 <code>(dims)-&gt;(dims)</code>，JSON schema 示例中去除文字说明。</p>
+<p><strong>问题 B — refine 反馈不精确（3/5 模型）</strong>
+检查的 concern 仅输出"缺少 glue 段"，未引用 LLM 已有的 glue 条目。LLM 看到自己的 glue 列表已有描述文字（虽非精确格式），认为 refine 已完成，3 轮迭代后零变化。</p>
+<p>修复：concern 引用现有 glue 条目并明确要求精确格式；新增冗余检测，避免反复报告同一 gap。</p>
+<p><strong>问题 C — 源码 forward 顺序错位（PatchTST）</strong>
+LLM 以领域知识（"归一化应为 (B,C,L) 布局"）覆盖源码实际执行顺序（norm 在 permute 前，吃 (B,L,C)）。</p>
+<p>修复：system prompt 强调"glue 数组顺序即 forward 执行顺序"，禁用文字描述位置。</p>
+<h3>阶段二框架三处结构性问题</h3>
+<p><strong>1. glue 算子扩展（2 → 23 种操作）</strong></p>
+<p>问题：原框架仅允许 permute 和 reshape 作为纯形状变换段的操作，而实际模型包含大量无参数张量操作（transpose、unsqueeze、squeeze、flatten、unflatten、cat、chunk、add、indexing 等），均被非法判拒。</p>
+<p>修改：装配器的 glue 执行引擎扩展至 23 种 op；新增符号推演（维度标签层面）和量化推演（构造虚拟张量真实执行 op）两套形状验证机制；确定性检查白名单同步扩展。</p>
+<p><strong>2. forward 多参数硬编码特判</strong></p>
+<p>问题：装配器 <code>AssembledModel.forward</code> 写死"仅首个组件可接收多参数"，但实务中非首段组件（如 embedding）同样可能接收 <code>x_mark</code> 等多参数输入。</p>
+<p>修改：<code>ForwardMapping</code> 新增 <code>inputs: list[str]</code> 字段，由 LLM 显式声明参数来源（output/x/state.X）。装配器据此统一构造参数，移除位置特判。</p>
+<p><strong>3. 权重对齐路径放宽</strong></p>
+<p>问题：原框架要求 LLM 对每个参数键显式写 <code>weight_map</code>。LLM 对复杂嵌套结构（如 Transformer 多层 attention）极易写错或遗漏。</p>
+<p>修改：<code>weight_map</code> 改为可选。新增 <code>align_weight_keys()</code> 实现三级降级匹配：精确匹配 → 去公共前缀 → 后缀匹配。将权重对齐从 LLM 生成转移至确定性算法。</p>
+<h3>前向形状一致性检查（形状门）</h3>
+<p>新增 <code>framework/shape_probe.py</code>：按组件声明的输入形状构造虚拟张量，实例化后实际执行 forward，验证输出形状一致性与数值有限性。该检查已接入修复闭环——失败详情（含 RuntimeError）自动喂回 LLM 的 repair 循环。</p>
+<hr />
+<h2>阶段一修复验证结果</h2>
+<p>修复 prompt 后，对新框架下 5 个模型执行阶段一拆解：</p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th>组件</th>
+<th>glue</th>
+<th>refine 轮</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PatchTST</td>
+<td>6</td>
+<td>5</td>
+<td>1</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>DLinear</td>
+<td>4</td>
+<td>4</td>
+<td>0</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>iTransformer</td>
+<td>4</td>
+<td>3</td>
+<td>0</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>TSMixer</td>
+<td>3</td>
+<td>3</td>
+<td>0</td>
+<td>通过</td>
+</tr>
+<tr>
+<td>NLinear</td>
+<td>3</td>
+<td>2</td>
+<td>0</td>
+<td>通过</td>
+</tr>
+</tbody>
+</table>
+<p>修复前 3/5 模型需 3 轮 refine 且不收敛，修复后 5/5 在 0-1 轮内通过。LLM 总调用 11 次，input tokens 26.4K。</p>
+<hr />
+<h2>阶段二测试结果（新框架，2026-12-18）</h2>
+<p>对通过阶段一的 5 个模型执行阶段二的组件代码生成 + 前向形状检查：</p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th>组件生成</th>
+<th>形状门</th>
+<th>失败原因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DLinear</td>
+<td>4/4</td>
+<td>3过/1败</td>
+<td>trend/seasonal linear：<code>nn.Linear(96,24)</code> 搭配 <code>permute</code>，输入 <code>(B,L,C)</code> 下最后一维为 C=7 而非 L=96，矩阵乘维度错误</td>
+</tr>
+<tr>
+<td>NLinear</td>
+<td>3/3</td>
+<td>3过/0败</td>
+<td>全部通过</td>
+</tr>
+<tr>
+<td>iTransformer</td>
+<td>3/3</td>
+<td>3过/0败</td>
+<td>全部通过</td>
+</tr>
+<tr>
+<td>TSMixer</td>
+<td>3/3</td>
+<td>2过/1败</td>
+<td>output_head 同上：Linear 输入维错误</td>
+</tr>
+<tr>
+<td>PatchTST</td>
+<td>4/5</td>
+<td>4过/0败/1跳</td>
+<td>TransformerEncoder 超时未完成</td>
+</tr>
+</tbody>
+</table>
+<p>主要发现：DLinear/TSMixer 的线性层组件中，LLM 反复产出 <code>nn.Linear(L, H)</code> + <code>permute</code> 的模式——定义 Linear 用 seq_len 做输入维度，再 permute 试图让 L 落在最后一维，但 permute 后的实际布局是 <code>(B,L,C)</code>，最后一维为 C 而非 L，导致矩阵乘维度错误。该问题在旧框架中未暴露，因为旧框架阶段一 contract 较粗糙，组件的输入形状不同。</p>
+<hr />
+<h2>待处理问题</h2>
+<table>
+<thead>
+<tr>
+<th>优先级</th>
+<th>问题</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>高</td>
+<td>stage1-stage2 contract 对齐检查过于严格</td>
+<td><code>fwm_component_contract</code> 要求提案与分段表 contract 逐字一致，但两者因 glue 段隔开本可合理不同</td>
+</tr>
+<tr>
+<td>高</td>
+<td>nn.Linear(L,H) + permute 模式</td>
+<td>LLM 习惯的 Linear 定义方式与实际数据布局不匹配</td>
+</tr>
+<tr>
+<td>中</td>
+<td>跨组件状态总线</td>
+<td>LLM 声明 provides 但代码未保存属性</td>
+</tr>
+<tr>
+<td>中</td>
+<td>分支拓扑</td>
+<td>线性链无法表达并行计算路径</td>
+</tr>
+<tr>
+<td>中</td>
+<td>reshape[-1] 语义漂移</td>
+<td>索引切片被替换为全展平</td>
+</tr>
+</tbody>
+</table>
+</body>
+</html>

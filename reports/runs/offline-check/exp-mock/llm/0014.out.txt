@@ -1,3 +1,0 @@
-{
-  "code": "\"\"\"Output Head 组件 —— 槽位：output_head（FlattenHead）。\n\n对齐原模型 models/PatchTST.py:FlattenHead。保持子模块命名\n（flatten / linear / dropout），使原模型 `head.*` 权重经前缀重映射直接加载。\n\"\"\"\n\nimport torch.nn as nn\n\n\nclass OutputHead(nn.Module):\n    def __init__(self, n_vars, nf, target_window, head_dropout=0):\n        super().__init__()\n        self.n_vars = n_vars\n        self.flatten = nn.Flatten(start_dim=-2)\n        self.linear = nn.Linear(nf, target_window)\n        self.dropout = nn.Dropout(head_dropout)\n\n    def forward(self, x):\n        # x: (B, C, d_model, patch_num)\n        x = self.flatten(x)\n        x = self.linear(x)\n        x = self.dropout(x)\n        return x\n"
-}

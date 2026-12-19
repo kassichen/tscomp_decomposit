@@ -1,8 +1,0 @@
-{
-  "component": "gelu_activation",
-  "slot": "backbone",
-  "contract": "(B*C,1,32)->(B*C,1,32)",
-  "reason": "首次生成",
-  "weight_map": {},
-  "version": 1
-}

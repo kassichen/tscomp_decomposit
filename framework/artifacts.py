@@ -77,12 +77,20 @@ class ForwardMapping:
     """阶段二「产出」：原模型 forward 每一段 → 组件 / reuse / glue（论文 forwardMappings）。
 
     generate_forward_mappings() 产出它的列表；阶段三装配按它排序串组件。
+    
+    inputs 指定本段组件 forward 的输入来源（默认 ["output"] = 取上一段输出）：
+      - ["output"]          : 取上一段的输出（单参数，绝大多数情况）
+      - ["x"]               : 取原始模型输入 x
+      - ["x", "x_mark"]     : 取原始模型的多个输入
+      - ["state", "trend"]  : 从跨段状态总线取（等价于 consumes 的另一种写法）
+      多个输入时按顺序传给组件 forward(**kwargs)。
     """
     segment: str                 # forward 段名（norm / permute / embedding / ...）
     slot: str                    # 功能槽位，glue 时为 "glue"
     component: str | None        # 组件名；glue 时为 None
     contract: str = ""           # 张量形状约束：本段输入形状 -> 输出形状
     op: list[dict] | None = None  # glue 段的可执行操作列表；组件段为 None
+    inputs: list[str] = field(default_factory=lambda: ["output"])
     # 如 [{"op":"permute","dims":[0,2,1]}] 或 [{"op":"reshape","shape":["B","C","Np","d"]}]
     # 跨段状态（如 norm 产出 means/stdev、denorm 消费它们）：
     # 装配器按名把「产出方实例的同名属性」交接给「消费方实例的同名属性」。
@@ -143,3 +151,76 @@ def to_json(obj: Any, indent: int = 2) -> str:
 def write_json(path: str, obj: Any) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(to_json(obj) + "\n")
+
+
+def align_weight_keys(original_keys: list[str], component_keys: list[str],
+                      prefix_separator: str = ".") -> dict[str, str | None]:
+    """自动对齐原模型 state_dict key → 组件内部 state_dict key。
+
+    策略（按优先级）：
+    1. 精确匹配：key 完全相同
+    2. 去公共前缀匹配：去掉两者最长公共前缀后，剩余部分相同
+    3. 去组件名前缀匹配：去掉组件名前缀后匹配（如 "encoder.layers.0.attn.Wq" → "layers.0.attn.Wq"）
+    4. 后缀匹配：key 的后缀部分匹配
+
+    返回 {原模型 key: 组件内部 key | None}，None 表示无法对齐。
+    """
+    if not original_keys or not component_keys:
+        return {}
+
+    comp_set = set(component_keys)
+    result: dict[str, str | None] = {}
+
+    # 先找最长公共前缀
+    def common_prefix(keys: list[str]) -> str:
+        if not keys:
+            return ""
+        parts = [k.split(prefix_separator) for k in keys]
+        prefix = []
+        for i in range(min(len(p) for p in parts)):
+            if len(set(p[i] for p in parts)) == 1:
+                prefix.append(parts[0][i])
+            else:
+                break
+        return prefix_separator.join(prefix)
+
+    orig_prefix = common_prefix(original_keys)
+    comp_prefix = common_prefix(component_keys)
+
+    for orig_key in original_keys:
+        # 1. 精确匹配
+        if orig_key in comp_set:
+            result[orig_key] = orig_key
+            continue
+
+        # 2. 去掉各自公共前缀后匹配
+        orig_suffix = orig_key
+        if orig_prefix and orig_key.startswith(orig_prefix + prefix_separator):
+            orig_suffix = orig_key[len(orig_prefix) + len(prefix_separator):]
+        elif orig_prefix and orig_key.startswith(orig_prefix):
+            orig_suffix = orig_key[len(orig_prefix):]
+
+        for comp_key in component_keys:
+            comp_suffix = comp_key
+            if comp_prefix and comp_key.startswith(comp_prefix + prefix_separator):
+                comp_suffix = comp_key[len(comp_prefix) + len(prefix_separator):]
+            elif comp_prefix and comp_key.startswith(comp_prefix):
+                comp_suffix = comp_key[len(comp_prefix):]
+
+            if orig_suffix == comp_suffix:
+                result[orig_key] = comp_key
+                break
+        else:
+            # 3. 尝试去掉组件名前缀
+            found = False
+            # 取原模型 key 最后一节作为匹配
+            last_part = orig_key.split(prefix_separator)[-1]
+            for comp_key in component_keys:
+                if comp_key.endswith(prefix_separator + last_part) or comp_key == last_part:
+                    result[orig_key] = comp_key
+                    found = True
+                    break
+            if not found:
+                result[orig_key] = None
+
+    return result
