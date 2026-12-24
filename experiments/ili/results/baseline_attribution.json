@@ -1,0 +1,159 @@
+{
+  "preprocessing": {
+    "eta2": 0.5674,
+    "eta2_pct": 56.74,
+    "mean_range": 2.4325,
+    "best_lower_bound_gain": 1.1884,
+    "best_option_by_mean": "revin",
+    "groups": {
+      "revin": {
+        "count": 36,
+        "mean": 2.8881,
+        "median": 2.5873,
+        "std": 0.892,
+        "min": 1.7661,
+        "max": 5.0239
+      },
+      "instance_norm": {
+        "count": 36,
+        "mean": 2.9222,
+        "median": 2.5701,
+        "std": 1.159,
+        "min": 1.8271,
+        "max": 8.152
+      },
+      "series_decomp": {
+        "count": 36,
+        "mean": 2.9294,
+        "median": 2.9214,
+        "std": 0.1954,
+        "min": 2.4071,
+        "max": 3.4562
+      },
+      "none": {
+        "count": 36,
+        "mean": 5.3206,
+        "median": 5.5298,
+        "std": 1.0666,
+        "min": 2.9545,
+        "max": 7.2192
+      }
+    }
+  },
+  "embedding_tokenization": {
+    "eta2": 0.0409,
+    "eta2_pct": 4.09,
+    "mean_range": 0.6708,
+    "best_lower_bound_gain": 0.3511,
+    "best_option_by_mean": "inverted_var",
+    "groups": {
+      "conv_pos": {
+        "count": 48,
+        "mean": 3.5975,
+        "median": 2.8712,
+        "std": 1.6228,
+        "min": 1.7661,
+        "max": 8.152
+      },
+      "linear_time": {
+        "count": 48,
+        "mean": 3.8093,
+        "median": 3.1158,
+        "std": 1.4164,
+        "min": 1.8697,
+        "max": 6.9066
+      },
+      "inverted_var": {
+        "count": 48,
+        "mean": 3.1385,
+        "median": 2.8324,
+        "std": 0.9337,
+        "min": 2.1172,
+        "max": 5.5893
+      }
+    }
+  },
+  "encoder": {
+    "eta2": 0.0449,
+    "eta2_pct": 4.49,
+    "mean_range": 0.7112,
+    "best_lower_bound_gain": 0.6707,
+    "best_option_by_mean": "linear_mlp",
+    "groups": {
+      "transformer": {
+        "count": 48,
+        "mean": 3.4558,
+        "median": 2.889,
+        "std": 1.4403,
+        "min": 1.7661,
+        "max": 6.9066
+      },
+      "linear_mlp": {
+        "count": 48,
+        "mean": 3.1891,
+        "median": 2.7304,
+        "std": 1.1969,
+        "min": 1.8697,
+        "max": 6.674
+      },
+      "autocorr": {
+        "count": 48,
+        "mean": 3.9003,
+        "median": 3.2367,
+        "std": 1.4077,
+        "min": 2.4368,
+        "max": 8.152
+      }
+    }
+  },
+  "decoder": {
+    "eta2": 0.0348,
+    "eta2_pct": 3.48,
+    "mean_range": 0.5167,
+    "best_lower_bound_gain": 0.1036,
+    "best_option_by_mean": "no_op",
+    "groups": {
+      "cross_attn": {
+        "count": 72,
+        "mean": 3.7734,
+        "median": 3.0622,
+        "std": 1.5343,
+        "min": 1.7661,
+        "max": 8.152
+      },
+      "no_op": {
+        "count": 72,
+        "mean": 3.2567,
+        "median": 2.8302,
+        "std": 1.1591,
+        "min": 1.8697,
+        "max": 6.8064
+      }
+    }
+  },
+  "postprocessing": {
+    "eta2": 0.0001,
+    "eta2_pct": 0.01,
+    "mean_range": 0.022,
+    "best_lower_bound_gain": 0.2425,
+    "best_option_by_mean": "linear_head",
+    "groups": {
+      "mlp_head": {
+        "count": 72,
+        "mean": 3.5261,
+        "median": 2.9502,
+        "std": 1.4524,
+        "min": 1.7661,
+        "max": 7.2192
+      },
+      "linear_head": {
+        "count": 72,
+        "mean": 3.5041,
+        "median": 2.9387,
+        "std": 1.312,
+        "min": 2.0086,
+        "max": 8.152
+      }
+    }
+  }
+}
