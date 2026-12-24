@@ -28,7 +28,7 @@ RESULTS = HERE / "results"
 
 @dataclass
 class Seg:
-    """装配分段表的一行。"""
+    """装配分段表的一行（支持 DAG：inputs 声明本段从哪些上游段取张量）。"""
     segment: str
     slot: str
     component: str | None
@@ -36,6 +36,12 @@ class Seg:
     op: list[dict] | None = None
     provides: list[str] = field(default_factory=list)
     consumes: list[str] = field(default_factory=list)
+    # DAG 边：每个元素是一个张量来源名，按顺序传给组件 forward 或 glue 操作。
+    #   "output"      : 上一个执行段的主输出（线性链默认，完全向后兼容）
+    #   "x"           : 原始模型输入
+    #   "state.<key>" : 从 provides/consumes 状态总线取
+    #   "<segment>"   : 取该段名对应的张量（并行分支的分叉/汇合）
+    inputs: list[str] = field(default_factory=lambda: ["output"])
 
 
 def _resolve_shape(symbols, x, cfg, npatch, batch) -> list[int]:
@@ -58,8 +64,77 @@ def _resolve_shape(symbols, x, cfg, npatch, batch) -> list[int]:
     return out
 
 
+def _apply_glue_ops(ops: list[dict] | None, args: list, cfg, npatch, batch, state: dict):
+    """在真实张量上依次执行 glue 操作，返回主输出张量。
+
+    args[0] 是主张量；二元操作（add/cat/stack/mul）取 args[1] 为第二输入。
+    与 framework/llm_stage2.py 的 _concrete_apply_op 保持同一套算子语义。
+    """
+    cur = args[0]
+    for op in ops or []:
+        kind = op["op"]
+        if kind == "permute":
+            cur = cur.permute(*op["dims"])
+        elif kind == "transpose":
+            cur = cur.transpose(op["dim0"], op["dim1"])
+        elif kind == "reshape":
+            cur = cur.reshape(*_resolve_shape(op["shape"], cur, cfg, npatch, batch))
+        elif kind == "view":
+            cur = cur.view(*_resolve_shape(op["shape"], cur, cfg, npatch, batch))
+        elif kind == "unsqueeze":
+            cur = cur.unsqueeze(op["dim"])
+        elif kind == "squeeze":
+            cur = cur.squeeze(op.get("dim"))
+        elif kind == "expand":
+            cur = cur.expand(*_resolve_shape(op["shape"], cur, cfg, npatch, batch))
+        elif kind == "contiguous":
+            cur = cur.contiguous()
+        elif kind == "flatten":
+            cur = cur.flatten(start_dim=op.get("start_dim", 0),
+                              end_dim=op.get("end_dim", -1))
+        elif kind == "unflatten":
+            cur = cur.unflatten(op["dim"], _resolve_shape(op["shape"], cur, cfg, npatch, batch))
+        elif kind == "select":
+            cur = cur.select(dim=op["dim"], index=op["index"])
+        elif kind == "indexing":
+            slices = [slice(None)] * cur.ndim
+            for i, idx in enumerate(op["indices"]):
+                slices[i] = slice(0, idx + 1) if isinstance(idx, int) else idx
+            cur = cur[tuple(slices)]
+        elif kind == "repeat":
+            cur = cur.repeat(*op["times"])
+        elif kind == "chunk":
+            cur = cur.chunk(op["chunks"], dim=op.get("dim", -1))[op.get("index", 0)]
+        elif kind == "split":
+            cur = cur.split(op["split_size"], dim=op.get("dim", -1))[op.get("index", 0)]
+        elif kind in ("cat", "stack", "add", "mul"):
+            other = args[1] if len(args) > 1 else cur
+            if kind == "cat":
+                cur = torch.cat([cur, other], dim=op.get("dim", 0))
+            elif kind == "stack":
+                cur = torch.stack([cur, other], dim=op.get("dim", 0))
+            elif kind == "add":
+                cur = cur + other
+            else:
+                cur = cur * other
+        elif kind in ("add_by_state", "mul_by_state"):
+            key = op.get("state")
+            if key not in state:
+                raise RuntimeError(f"glue 操作 {kind} 需要状态 '{key}'，但无人提供")
+            cur = cur + state[key] if kind == "add_by_state" else cur * state[key]
+        else:
+            raise ValueError(f"未知 glue 操作: {op}")
+    return cur
+
+
 class Assembled(nn.Module):
-    """按分段表把组件实例串起来（跨段状态按 provides/consumes 交接）。"""
+    """按分段表把组件实例装配成一张有向无环图（DAG）。
+
+    线性链是 DAG 的特例（每段 inputs=["output"]，行为与旧版逐字节一致）。
+    并行分支通过 inputs 引用上游段名实现分叉，通过 glue 的 add/cat 等操作实现汇合。
+    段列表必须是拓扑序（被引用的段先于引用它的段出现）。
+    跨段状态仍按 provides/consumes 交接。
+    """
 
     def __init__(self, instances: dict, segments: list[Seg], cfg):
         super().__init__()
@@ -73,29 +148,66 @@ class Assembled(nn.Module):
     def forward(self, x):
         self._state = {}
         self._batch = x.shape[0]
+        pool: dict[str, object] = {"x": x}  # 段名 → 该段输出的张量（DAG 张量池）
+        last_out = x                        # "output" 的语义：上一个执行段的主输出
         for m in self.segments:
+            args = [self._get_input(ref, pool, last_out) for ref in (m.inputs or ["output"])]
+            # inputs 中允许 "state.<key>" 直接从状态总线取张量
             if m.component:
                 inst = getattr(self, m.component)
                 for key in m.consumes:
                     if key not in self._state:
                         raise RuntimeError(f"段 {m.segment} 需要状态 {key}，但无人提供")
                     setattr(inst, key, self._state[key])
-                out = inst(x)
-                x = out[0] if isinstance(out, tuple) else out
+                # 汇合组件的两种合法约定：forward(self, a, b) 接收多个位置参数，
+                # 或 forward(self, x) 接收一个 tuple。按 forward 形参个数确定性分派。
+                import inspect
+                sig = inspect.signature(inst.forward)
+                n_pos = sum(1 for p in sig.parameters.values()
+                            if p.name != "self" and p.kind in (
+                                inspect.Parameter.POSITIONAL_ONLY,
+                                inspect.Parameter.POSITIONAL_OR_KEYWORD))
+                if len(args) == n_pos:
+                    out = inst(*args)
+                elif len(args) > 1 and n_pos == 1:
+                    out = inst(tuple(args))   # 组件把多路输入作为单个 tuple 接收
+                else:
+                    out = inst(*args) if len(args) != 1 else inst(args[0])
+                main = out[0] if isinstance(out, tuple) else out
                 for key in m.provides:
                     if not hasattr(inst, key):
                         raise RuntimeError(f"段 {m.segment} 声明提供 {key}，实例上没有")
                     self._state[key] = getattr(inst, key)
+                # pool 存完整输出（可能是 tuple，供 inputs 用 "段名#idx" 取分路）
+                pool[m.segment] = out
             else:
-                for op in m.op or []:
-                    if op["op"] == "permute":
-                        x = x.permute(*op["dims"])
-                    elif op["op"] == "reshape":
-                        x = x.reshape(*_resolve_shape(op["shape"], x, self.cfg, self._npatch,
-                                               self._batch))
-                    else:
-                        raise ValueError(f"未知 glue 操作: {op}")
-        return x
+                main = _apply_glue_ops(m.op, args, self.cfg, self._npatch,
+                                       self._batch, self._state)
+                pool[m.segment] = main
+            last_out = main
+        return last_out
+
+    def _get_input(self, ref: str, pool: dict, last_out):
+        if ref == "output":
+            return last_out
+        if ref == "x":
+            return pool["x"]
+        if ref.startswith("state."):
+            key = ref[len("state."):]
+            if key not in self._state:
+                raise RuntimeError(f"段引用了状态 '{key}'，但无人提供")
+            return self._state[key]
+        if "#" in ref:  # 引用某段 tuple 输出的第 idx 路，如 "decomp#0"
+            base, _, idx = ref.partition("#")
+            if base not in pool:
+                raise RuntimeError(f"段引用了未知输入 '{ref}'（可用的段/输入: {sorted(pool)}）")
+            val = pool[base]
+            if not isinstance(val, tuple):
+                raise RuntimeError(f"段 '{base}' 的输出不是 tuple，无法用 '{ref}' 取分路")
+            return val[int(idx)]
+        if ref in pool:
+            return pool[ref]
+        raise RuntimeError(f"段引用了未知输入 '{ref}'（可用的段/输入: {sorted(pool)}）")
 
 
 # ---------------------------------------------------------------- 契约解析（组件级 hook 用）

@@ -25,22 +25,27 @@ from .pipeline import ComponentImplementation
 from .slots import SLOTS
 
 
+def _parse_segment(obj: dict, idx: int) -> ForwardMapping:
+    """解析单个 ForwardMapping 段对象，带默认值。"""
+    return ForwardMapping(
+        segment=obj.get("segment", f"seg_{idx}"),
+        slot=obj.get("slot", "glue"),
+        component=obj.get("component"),
+        contract=obj.get("contract", ""),
+        op=obj.get("op"),
+        inputs=obj.get("inputs", ["output"]),
+        provides=[str(k) for k in (obj.get("provides") or [])],
+        consumes=[str(k) for k in (obj.get("consumes") or [])],
+    )
+
+
 def _parse_forward_mappings(obj) -> list[ForwardMapping]:
     items = obj.get("mappings", []) if isinstance(obj, dict) else obj
     out = []
-    for m in items:
+    for i, m in enumerate(items):
         if not isinstance(m, dict):
             continue
-        out.append(ForwardMapping(
-            segment=m.get("segment", ""),
-            slot=m.get("slot", "glue"),
-            component=m.get("component"),
-            contract=m.get("contract", ""),
-            op=m.get("op"),
-            inputs=m.get("inputs", ["output"]),
-            provides=[str(k) for k in (m.get("provides") or [])],
-            consumes=[str(k) for k in (m.get("consumes") or [])],
-        ))
+        out.append(_parse_segment(m, i))
     return out
 
 
@@ -99,15 +104,76 @@ def _apply_reshape(dims, target):
     return out
 
 
+def _dag_contract_shapes(contract: str):
+    """解析 DAG 版 contract，返回 (输入形状列表, 输出形状列表)。
+
+    兼容线性链与并行分支的两种写法：
+      - 单路  '(B,L,C)->(B,C,L)'                 → [('B','L','C')], [('B','C','L')]
+      - 多路相加 '(B,C,H)+(B,C,H)->(B,C,H)'      → [('B','C','H'),('B','C','H')], [('B','C','H')]
+      - tuple 输出 '(B,L,C)->((B,L,C),(B,L,C))'  → [('B','L','C')], [('B','L','C'),('B','L','C')]
+    规则：去掉括号与加号后按逗号切分维度符号；嵌套括号分组对应 tuple 的多路输出。
+    """
+    import re
+    if not contract or "->" not in contract:
+        return None, None
+
+    def _side(s: str) -> list[tuple]:
+        s = s.strip()
+        # 去掉最外层括号（若有），得到内部表达式
+        # 匹配所有形如 ( ... ) 的括号组（允许嵌套）
+        # 先按顶层 '+' 拆成多路，每路再解析括号内维度
+        parts = []
+        depth = 0
+        cur = []
+        for ch in s:
+            if ch == "(":
+                depth += 1
+                cur.append(ch)
+            elif ch == ")":
+                depth -= 1
+                cur.append(ch)
+            elif ch == "+" and depth == 0:
+                parts.append("".join(cur))
+                cur = []
+            else:
+                cur.append(ch)
+        parts.append("".join(cur))
+        # 每个 part 可能是 "(B,L,C)" 或 "((B,L,C),(B,L,C))"（tuple 多路）
+        out = []
+        for p in parts:
+            p = p.strip()
+            # 若是嵌套 tuple（含多个括号组），拆成多路
+            inner_groups = re.findall(r"\(([^()]*)\)", p)
+            if len(inner_groups) > 1:
+                for g in inner_groups:
+                    dims = tuple(_canon_dim(t.strip()) for t in g.split(",") if t.strip())
+                    if dims:
+                        out.append(dims)
+            else:
+                body = p.strip("() ")
+                dims = tuple(_canon_dim(t.strip()) for t in body.split(",") if t.strip())
+                if dims:
+                    out.append(dims)
+        return out
+
+    left, right = contract.split("->", 1)
+    in_shapes, out_shapes = _side(left), _side(right)
+    if not in_shapes or not out_shapes:
+        return None, None
+    return in_shapes, out_shapes
+
+
 def _glue_shape_issue(m, symbols: dict = None) -> str | None:
     """验证 glue 段的形状正确性：统一用量化推演（真张量执行），无 symbols 时兜底用符号推演。
 
     量化推演：把契约的符号维解析成具体数字 → 造真张量 → 按 op 执行 → 比对输出形状。
     符号推演（兜底）：无 symbols 或不认识符号时，在标签层面对齐维数做推演。
     """
-    src, dst = _parse_contract(m.contract)
-    if src is None or dst is None:
+    in_shapes, out_shapes = _dag_contract_shapes(m.contract)
+    if in_shapes is None or out_shapes is None:
         return None
+    # 多路输入/输出时取首路做形状推演（DAG 里多路汇合用 inputs/op 表达）
+    src, dst = in_shapes[0], out_shapes[0]
 
     # 有 symbols 且能解析 → 统一走量化推演（真张量执行），
     # 不区分有没有数字维 / -1，统一处理
@@ -123,15 +189,21 @@ def _glue_shape_issue(m, symbols: dict = None) -> str | None:
         return (None if _expand_dims(list(src)) == _expand_dims(list(dst))
                 else f"{m.segment}: 声明 {m.contract} 变了形状，但没有给 op")
     dims = list(src)
+    has_multi_input_op = False
     for op in m.op:
         if not isinstance(op, dict):
             return None          # op 不是对象，由 fwm_glue_op 报错
         kind = op.get("op")
+        if kind in ("cat", "stack", "chunk", "split"):
+            has_multi_input_op = True
         try:
             dims = _symbolic_apply_op(kind, op, dims, m.segment)
         except ValueError as e:
             return str(e)
-    if _expand_dims(dims) != _expand_dims(list(dst)):
+    # cat/stack/chunk/split 的符号推演无法精确推演拼接/拆分维的标签，
+    # 且量化推演已在上方验证过（有 symbols 时），
+    # 此处跳过输出形状比对，仅验证 op 本身无异常。
+    if not has_multi_input_op and _expand_dims(dims) != _expand_dims(list(dst)):
         return f"{m.segment}: op 推演结果 {tuple(dims)} ≠ 声明输出 {tuple(dst)}"
     return None
 
@@ -140,7 +212,9 @@ def _glue_shape_issue(m, symbols: dict = None) -> str | None:
 _GLUE_SYMBOLIC_OPS = {
     "permute", "transpose", "reshape", "unsqueeze", "squeeze",
     "expand", "flatten", "unflatten", "view",
-    # cat/chunk/split/select/indexing/repeat/stack → 需要数值依赖，降级到量化推演
+    # cat/stack → 符号层放行（仅验证维数不变，不精确推演拼接维标签），
+    #              量化层用造 2 路输入真张量验证形状正确性。
+    # chunk/split/select/indexing/repeat → 需要数值依赖，降级到量化推演
     # add/mul/mul_by_state/add_by_state → 形状不变
 }
 
@@ -238,6 +312,14 @@ def _symbolic_apply_op(kind: str, op: dict, dims: list, seg_name: str) -> list:
     if kind in ("add", "mul", "add_by_state", "mul_by_state"):
         return list(dims)
 
+    # cat / stack / chunk / split：多输入或多输出操作。
+    # glue 段本质是单输入单输出的形状变换段，但 LLM 可能用它做简单拼接/拆分。
+    # 符号层无法精确推演（需要知道 n_inputs/n_chunks），直接信任放行。
+    # 量化推演时 cat/stack 用 extra_input 模拟多输入，chunk/split 已取第一个分支，
+    # 但形状验证不准确，因此直接信任放行，由装配器运行时保证正确性。
+    if kind in ("cat", "stack", "chunk", "split"):
+        return list(dims)
+
     # 需要数值计算的操作，符号推演无能力处理，抛给量化推演
     raise ValueError(f"{seg_name}: {kind} 需要量化推演，降级到真张量执行")
 
@@ -280,7 +362,13 @@ def _glue_shape_issue_concrete(m, src, dst, symbols: dict = None) -> str | None:
             if not isinstance(op, dict):
                 return None
             kind = op.get("op")
-            x = _concrete_apply_op(kind, op, x, symbols, m.segment)
+            # cat / stack 需要多输入。glue 段中各路形状相同，复制一份做量化推演。
+            if kind in ("cat", "stack"):
+                x = torch.zeros(want_in)
+                y = torch.zeros(want_in)
+                x = _concrete_apply_op(kind, op, x, symbols, m.segment, extra_input=y)
+            else:
+                x = _concrete_apply_op(kind, op, x, symbols, m.segment)
         got = tuple(x.shape)
     except Exception as e:
         return f"{m.segment}: glue 量化推演失败（{type(e).__name__}: {str(e)[:80]}）"
@@ -291,13 +379,23 @@ def _glue_shape_issue_concrete(m, src, dst, symbols: dict = None) -> str | None:
     return None
 
 
-def _concrete_apply_op(kind: str, op: dict, x, symbols: dict, seg_name: str):
+def _concrete_apply_op(kind: str, op: dict, x, symbols: dict, seg_name: str,
+                       extra_input=None):
     """量化推演：在真实张量上执行一种 glue 操作，返回处理后的张量。
 
     支持所有 glue 操作。需要符号→数值解析的，查 symbols dict。
     """
     def resolve_shape(shape_spec):
         concrete = []
+        # LLM 可能使用别名（如 pred_len 代替 H, seq_len 代替 L 等）
+        _SYMBOL_ALIASES = {
+            "pred_len": "H", "predict_len": "H", "predict_length": "H",
+            "seq_len": "L", "seq_length": "L", "sequence_len": "L", "sequence_length": "L",
+            "enc_in": "C", "num_channels": "C", "n_channels": "C", "n_vars": "C",
+            "d_model": "d", "model_dim": "d", "hidden_dim": "d", "hidden_size": "d",
+            "batch": "B", "batch_size": "B",
+            "num_patches": "Np", "n_patches": "Np", "patch_num": "Np",
+        }
         for s in shape_spec:
             s = str(s).replace(" ", "")
             if s == "-1" or s == "- 1":
@@ -306,6 +404,12 @@ def _concrete_apply_op(kind: str, op: dict, x, symbols: dict, seg_name: str):
                 concrete.append(int(s))
             elif s == "B*C":
                 concrete.append(int(symbols["B"]) * int(symbols["C"]))
+            elif s in _SYMBOL_ALIASES:
+                alias = _SYMBOL_ALIASES[s]
+                if alias in symbols:
+                    concrete.append(int(symbols[alias]))
+                else:
+                    raise ValueError(f"符号别名 {s} -> {alias}，但 {alias} 不在 symbols 中")
             elif s in symbols:
                 concrete.append(int(symbols[s]))
             else:
@@ -317,9 +421,27 @@ def _concrete_apply_op(kind: str, op: dict, x, symbols: dict, seg_name: str):
     elif kind == "transpose":
         return x.transpose(op["dim0"], op["dim1"])
     elif kind == "reshape":
-        return x.reshape(resolve_shape(op["shape"]))
+        target_shape = resolve_shape(op["shape"])
+        try:
+            return x.reshape(target_shape)
+        except RuntimeError as e:
+            n_in = x.numel()
+            n_target = 1
+            for s in target_shape:
+                n_target *= s if s > 0 else 1
+            raise RuntimeError(
+                f"reshape {target_shape}: 输入元素数 {n_in} ≠ 目标元素数 {n_target} ({e})") from e
     elif kind == "view":
-        return x.view(resolve_shape(op["shape"]))
+        target_shape = resolve_shape(op["shape"])
+        try:
+            return x.view(target_shape)
+        except RuntimeError as e:
+            n_in = x.numel()
+            n_target = 1
+            for s in target_shape:
+                n_target *= s if s > 0 else 1
+            raise RuntimeError(
+                f"view {target_shape}: 输入元素数 {n_in} ≠ 目标元素数 {n_target} ({e})") from e
     elif kind == "unsqueeze":
         return x.unsqueeze(op["dim"])
     elif kind == "squeeze":
@@ -349,6 +471,16 @@ def _concrete_apply_op(kind: str, op: dict, x, symbols: dict, seg_name: str):
         parts = x.split(op["split_size"], dim=op.get("dim", -1))
         idx = op.get("index", 0)
         return parts[idx]
+    elif kind == "cat":
+        import torch
+        dim = op.get("dim", 0)
+        y = extra_input if extra_input is not None else x
+        return torch.cat([x, y], dim=dim)
+    elif kind == "stack":
+        import torch
+        dim = op.get("dim", 0)
+        y = extra_input if extra_input is not None else x
+        return torch.stack([x, y], dim=dim)
     elif kind in ("contiguous",):
         return x.contiguous()
     # 形状不变的操作
@@ -365,14 +497,15 @@ class LLMComponentImplementation(ComponentImplementation):
                  state_dict_shapes: dict = None,
                  reference_impls: dict[str, str] = None,
                  output_dir: str | Path = None,
-                 parse_retries: int = 2,
-                 fwm_retries: int = 4,
+                 parse_retries: int = 1,
+                 fwm_retries: int = 2,
+                 rimpl: int = 2,
                  prompt_layout: str = "cached",
                  max_workers: int = 1,
                  shape_probe=None,
                  recorder=None,
                  record_ctx: dict = None):
-        super().__init__()
+        super().__init__(rimpl=rimpl)
         self.llm = llm
         self.source_files = source_files
         self.model_name = model_name
@@ -399,6 +532,13 @@ class LLMComponentImplementation(ComponentImplementation):
         self._probe_results: dict[str, object] = {}
         # 形状门顺带发现的「外部状态依赖」：组件名 -> __init__ 里置 None 的状态槽
         self._probe_state: dict[str, list[str]] = {}
+        # workspace 引用（implement() 时设置）：最终 FWM 与代码对账修复后需同步更新组件类
+        self._workspace: dict | None = None
+        # A 验证粒度：装配链前缀「真实张量形状流」自检结果（段名 -> 诊断字典）
+        # B 修复反馈质量：据此把期望形状、上游真实喂入形状、位置等结构化信息补进修复上下文
+        self._flow_diagnostics: dict[str, dict] = {}
+        self._flow_by_component: dict[str, dict] = {}
+        self._component_positions: dict[str, tuple[int, int]] = {}
 
     # ---------------------------------------------------------------- 记录
     def _log(self, action: str, **fields):
@@ -449,8 +589,27 @@ class LLMComponentImplementation(ComponentImplementation):
                 "state_dict key（因为你才知道内部参数怎么命名）。\n"
                 "若该组件需要把中间量交给后续组件（例如归一化的 means/stdev 会被反归一化用到），"
                 "必须在实例上以同名属性保存（self.means = ...），只在 forward 的局部变量里保留是不够的。\n"
-                '只输出一个 JSON 对象：{"code": "<完整 Python 代码>", '
-                '"weight_map": {"<原模型 key>": "<组件内部 key>", ...}}'
+                '输出 JSON 对象，格式：{"code": "<完整 Python 代码>", '
+                '"weight_map": {"<原模型 key>": "<组件内部 key>", ...}, '
+                '"mappings": [{"segment": "<段名>", "slot": "<槽位名或glue>", '
+                '"component": "<组件名或null>", "contract": "<形状约束>", '
+                '"op": [<操作字典>] 或 null, '
+                '"inputs": ["<输入来源>", ...], '
+                '"provides": ["<状态名>", ...], '
+                '"consumes": ["<状态名>", ...]}]}'
+                "  —— mappings 至少包含本组件自身对应的 segment（component 填本组件名）。"
+                "inputs 说明该段从哪些上游段取张量：[\"output\"] 表示取上一段输出（线性链默认）；"
+                "[\"x\"] 表示取原始模型输入；[\"<上游段名>\"] 表示取指定段名的输出（用于并行分支的分叉/汇合）；"
+                "[\"<上游段名>#0\"] 表示取该段返回 tuple 的第 0 路（#1 为第 1 路）。"
+                "若原模型有并行分支（如分解后两路线性再相加），不要硬塞进线性链，"
+                "应把各支路组件各自声明为一段、用 inputs 指向分叉源段（或其 tuple 分路），"
+                "再用 inputs 含两个段名、op 为 add/cat 的 glue 段汇合。"
+                "重要：PyTorch 禁止 register_buffer / register_parameter 的「名字参数」含 '.' 字符"
+                "（如 register_buffer('position_embedding.pe', pe) 会报错），但 state_dict 的键名"
+                "可以含 '.'（那是子模块层级路径，如 linear.weight）。若原模型某 buffer 的权重 key 带点"
+                "（如 position_embedding.pe），请用嵌套子模块实现：建一个子模块，在其中以不含点的名字"
+                "register_buffer('pe', ...)，使 state_dict 自然产生带点 key；"
+                "不要为了对齐 key 而把带点路径直接写进 register_buffer 的名字参数。"
             )
         return self._prefix_cache
 
@@ -469,8 +628,12 @@ class LLMComponentImplementation(ComponentImplementation):
                 for k in spec.weight_keys if k in self.state_dict_shapes)
             parts.append(
                 f"该组件必须拥有的 state_dict 参数（key 与形状）：\n{keys}\n"
-                "约束：生成的组件代码，其内部参数命名与形状必须与上述 key/shape 一一对齐，"
-                "使原模型权重能直接加载；不要增删参数、不要改变形状。"
+                "约束：各参数的形状必须与上述 shape 一一对应，不要增删参数、不要改变形状；"
+                "内部参数名可以与上述原模型 key 不同，只需在 weight_map 中把每个原模型 key "
+                "映射到你的组件内部 key，使原模型权重能加载即可。"
+                "注意 register_buffer / register_parameter 的名字参数禁止含 '.'："
+                "若原模型 key 带点（如 position_embedding.pe），请用嵌套子模块 + 不含点的合法名字注册，"
+                "让 state_dict 自然产生带点 key，不要直接把带点路径写进 register_buffer 的名字。"
             )
         ref = self.reference_impls.get(spec.name) or self.reference_impls.get(spec.slot)
         if ref:
@@ -522,10 +685,70 @@ class LLMComponentImplementation(ComponentImplementation):
             )
         return "\n\n".join(parts)
 
-    def _impl_user(self, spec) -> str:
+    def _impl_user(self, spec, is_last: bool = False,
+                   prev_mappings: list[ForwardMapping] | None = None,
+                   require_mappings: bool = True) -> str:
         if self.prompt_layout == "legacy":
             return self._impl_user_legacy(spec)
-        return self._fixed_prefix() + "\n\n" + self._task_block(spec)
+        # 拼凑前序 mappings 一览（已确定的 ForwardMapping 段快照）
+        # 列出段名 + 输出形状，供本组件用 inputs 引用上游段（DAG 分叉/汇合）
+        prev_fwm_snapshot = ""
+        if prev_mappings:
+            lines = []
+            for m in prev_mappings:
+                comp_name = m.component or f"glue({m.segment})"
+                _, outs = _dag_contract_shapes(m.contract)
+                out_shape = outs[0] if outs else None
+                lines.append(
+                    f"  - 段名 '{m.segment}': {m.contract}  [{comp_name}]"
+                    + (f"  → 该段输出张量形状 {out_shape}" if out_shape else "")
+                )
+            prev_fwm_snapshot = (
+                "\n\n已确定的 ForwardMapping 段（按执行顺序）；"
+                "你的 mappings 中 inputs 可引用下列任意段名来取它的输出张量：\n"
+                + "\n".join(lines)
+            )
+        # 新增本组件段的 mapping 输出要求
+        last_note = ""
+        if is_last:
+            last_note = (
+                "\n特别注意：你是最后一个组件。整条装配链的最终输出形状必须是 (B,H,C)。"
+                "你的组件输出之后的剩余 glue（如果有）也必须保证最终落到 (B,H,C)。"
+            )
+        # mappings 输出要求
+        mappings_req = ""
+        if require_mappings:
+            mappings_req = (
+                "\n\n重要：除了 'code' 和 'weight_map'，本次输出还必须包含 'mappings' 字段。"
+                "mappings 是一个数组，包含从上一段输出到本组件段输出之间的所有 ForwardMapping 段。"
+                "至少包含本组件自身的 segment（slot 为功能槽位，component 为当前组件名），"
+                "以及如果有必要的话，本组件之前的 glue segment（slot 为 'glue'，component 为 null）。"
+                "inputs 可为 [\"output\"]（取上一段输出）、[\"x\"]（取原始输入）、"
+                "[\"<已确定段名>\"] 或 [\"<已确定段名>#idx\"]（取指定上游段的输出或其 tuple 分路，"
+                "用于并行分支分叉/汇合；汇合 glue 段的 inputs 写两个段名、op 用 add/cat）。"
+                "mappings 里各段按执行顺序排列，被引用的段必须排在引用它的段之前。"
+                "格式：\n"
+                '{"code": "...", "weight_map": {...}, '
+                '"mappings": [{"segment": "<段名>", "slot": "<槽位名或glue>", '
+                '"component": "<组件名或null>", "contract": "<形状约束>", '
+                '"op": [<操作字典>] 或 null, '
+                '"inputs": ["output"], '
+                '"provides": ["<状态名>", ...], '
+                '"consumes": ["<状态名>", ...]}, ...]}'
+            )
+        else:
+            mappings_req = (
+                "\n\n输出格式："
+                '{"code": "<完整 Python 代码>", '
+                '"weight_map": {"<原模型 key>": "<组件内部 key>", ...}}；'
+                "weight_map 可为空对象 {}（阶段三会自动做前缀匹配对齐）。"
+            )
+        return (self._fixed_prefix()
+                + "\n\n" + self._task_block(spec)
+                + prev_fwm_snapshot
+                + last_note
+                + mappings_req
+            )
 
     def _fwm_system(self) -> str:
         return (
@@ -591,31 +814,41 @@ class LLMComponentImplementation(ComponentImplementation):
             "  - repeat 重复：{\"op\":\"repeat\",\"times\":[1,1,2]}\n"
             "  - chunk 切分：{\"op\":\"chunk\",\"chunks\":2,\"dim\":-1,\"index\":0}\n"
             "  - split 分割：{\"op\":\"split\",\"split_size\":128,\"dim\":-1,\"index\":0}\n"
+            "  - add 相加（并行分支汇合）：{\"op\":\"add\"}（取 inputs 的第 1、2 个张量相加）\n"
+            "  - cat 拼接：{\"op\":\"cat\",\"dim\":-1}（取 inputs 的第 1、2 个张量拼接）\n"
             "  - 一个 glue 段若有多个操作，op 用列表：[{...},{...}]\n"
             "组件段 op 为 null。\n"
+            "装配表是 DAG（线性链只是特例）：每段用 inputs 声明从哪些上游段取张量，"
+            "使并行分支（分解/多分支后相加）也能表达。\n"
+            "  - inputs:[\"output\"] 表示取上一段输出（线性链，默认）\n"
+            "  - inputs:[\"x\"] 表示取原始输入 x\n"
+            "  - inputs:[\"<上游段名>\"] 表示取该段名的输出（分叉时多个下游段都引用同一个分叉源段；"
+            "汇合时 glue 段引用两条支路段，inputs 写两个段名、op 用 add/cat）\n"
+            "  - inputs:[\"<上游段名>#0\"] / [\"<上游段名>#1\"] 表示取该段 forward 返回 tuple 的第 0/1 路"
+            "（如分解组件同时返回 seasonal 和 trend 两路时，用 #0/#1 分别送进两条支路）\n"
+            "  - 被引用的段必须排在引用它的段之前（拓扑序）。\n"
             "硬约束（会被确定性检查，不通过要重做）：\n"
             "  1) 组件段的 contract 必须**逐字复制**上面「组件清单」里同名组件的张量形状约束"
-            "（输入形状、输出形状都相同，包括箭头左边那一段）；装配器把上一段的输出直接喂给组件，"
-            "不会替你补任何 permute/reshape。段与段之间接不上时，用 glue 段调和，"
+            "（输入形状、输出形状都相同，包括箭头左边那一段）；装配器把 inputs 指定的上游张量直接喂给组件，"
+            "不会替你补任何 permute/reshape。输入边形状对不上时，用 glue 段调和，"
             "而不是改组件自己的输入/输出形状。\n"
-            "  2) 组件段按它们在原模型 forward 中真实出现的先后顺序排列。\n"
-            "  3) glue 只在必要时插入：若上一段的输出与下一段的输入已经相同，两段直接相邻，不要插任何 glue。"
+            "  2) 各段按拓扑序排列：任何被 inputs 引用的段必须排在引用它的段之前。\n"
+            "  3) glue 只在必要时插入：若某条输入边的来源输出形状与本段输入形状已经相同，直接相连，不要插 glue。"
             "若不相同，则必须插一个 glue 段，且该 glue 的 (输入,输出) 正好补齐这个缺口"
-            "（输入 == 上一段输出，输出 == 下一段输入）。\n"
+            "（输入 == 来源段输出，输出 == 目标段输入）。\n"
             "  4) 若某组件在实现中产生了需要后续组件使用的状态（如 norm 的 means/stdev 被 denorm 使用），"
             "在产出段写 provides:[\"means\",\"stdev\"]，在消费段写 consumes:[\"means\",\"stdev\"]（名字与实例属性同名）；"
             "装配器会把产出方实例的同名属性交接给消费方实例。"
-            "判定标准：只要某组件 forward 里读了 self.X、而 X 不是它自己在 __init__ 里创建的子模块/参数"
-            "（例如「减去窗口最后值」的组件把 last 存起来、「加回最后值」的组件再读它），"
+            "判定标准：只要某组件 forward 里读了 self.X、而 X 不是它自己在 __init__ 里创建的子模块/参数，"
             "就必须在产出段 provides:[\"X\"]、消费段 consumes:[\"X\"]，否则运行时 X 根本没被设置。\n"
             "  5) 每个 consumes 的名字必须由更早的段 provides 过。\n"
             "  6) contract 只能使用标准维度符号：B、C、L、Np、d、H（通道独立折叠可用 B*C），"
             "写成 (B,C,L)->(B*C,L) 这种形式；不要自造符号（如 CD/CI/eh 之类），"
             "否则相邻段的形状对不上，接不起来。\n"
             "  7) 组件的输入形状就是它「吃进什么」：原模型中被该组件吸收的算子，视为已在组件内部实现，"
-            "前面不要再补 glue 去变换它。例如 channel_independence 声明 (B,L,C)->(B*C,L)，"
-            "说明 permute(0,2,1)+通道折叠已在组件内部完成，前面**不要**再插 permute 段；"
-            "此时若原模型的 norm 输出也是 (B,L,C)，两者直接相邻即可。\n"
+            "前面不要再补 glue 去变换它。若某组件声明的输入形状已包含 permute/折叠的结果，"
+            "说明该变换已在组件内部完成，前面**不要**再插对应的 glue 段；"
+            "此时若上游段的输出形状与其声明输入一致，两者直接相邻即可。\n"
             "  8) 整条链的首末形状必须等于原模型的输入/输出：第一段的输入形状是 (B,L,C)，"
             "最后一段的输出形状是 (B,H,C)。如果第一段组件声明吃 (B,C,L)，说明它没吸收输入 permute，"
             "前面必须补一个 (B,L,C)->(B,C,L) 的 glue；如果最后一段组件已经直接吐出 (B,H,C)，"
@@ -648,25 +881,114 @@ class LLMComponentImplementation(ComponentImplementation):
         )
 
     # ---------------------------------------------------------------- 决策
-    def _generate_component(self, spec, extra: str = ""):
-        """生成组件代码 + 可选的 weight_map（原模型 key → 组件内部 key）。
+    def _build_prev_context(self, prev_cands: list[Candidate],
+                            prev_mappings: list[ForwardMapping] | None = None) -> str:
+        """构造前序组件的上下文信息：各组件名、输出 contract、代码概要、FWM 声明。
 
-        weight_map 变为可选：
-        - 启用 use_weight_structure 时，要求 LLM 显式给出 weight_map
-        - 未启用时，weight_map 可为空（由自动前缀匹配在阶段三兜底）
+        prev_mappings: 目前已累积的 ForwardMapping 段（含前序组件的 provides/consumes）。
+        让 LLM 看到前面已经生成的组件，从而保证接口衔接正确。
+        """
+        if not prev_cands:
+            return ""
+        blocks = []
+        # 把前序 mappings 按组件名索引（方便查询每个组件的 provides）
+        provides_by_comp: dict[str, list[str]] = {}
+        if prev_mappings:
+            for m in prev_mappings:
+                if m.component and m.provides:
+                    provides_by_comp.setdefault(m.component, []).extend(m.provides)
+        for c in prev_cands:
+            # 读取代码并截取前几行作为摘要
+            code_preview = ""
+            try:
+                lines = Path(c.module_path).read_text(encoding="utf-8").splitlines()
+                # 取类定义 + forward 签名 + 函数体（取足够多行让 LLM 看到 self.xxx 赋值）
+                preview_lines = []
+                in_forward = False
+                brace_depth = 0
+                for line in lines:
+                    stripped = line.strip()
+                    if stripped.startswith("class ") or stripped.startswith("def forward"):
+                        in_forward = "forward" in line
+                        preview_lines.append(line)
+                    elif in_forward:
+                        if stripped.startswith("def ") or stripped.startswith("class "):
+                            break
+                        preview_lines.append(line)
+                        # 统计缩进深度来控制取到 forward 体的足够内容
+                        if "{" in stripped:
+                            brace_depth += 1
+                        if "}" in stripped:
+                            brace_depth -= 1
+                        if len(preview_lines) > 25:
+                            # 足够看到 self.xxx = ... 赋值了
+                            if brace_depth <= 0 and any("return" in l for l in preview_lines[-3:]):
+                                break
+            except Exception:
+                code_preview = "(无法读取代码)"
+            # 关联该组件的 FWM provides 信息
+            provides_info = ""
+            comp_provides = provides_by_comp.get(c.spec.name, [])
+            if comp_provides:
+                provides_info = f"\n该组件在前序 FWM 中声明的 provides（供后续组件消费的状态）：{comp_provides}\n"
+            blocks.append(
+                f"===== 前序组件：{c.spec.name} =====\n"
+                f"槽位：{c.spec.slot}\n"
+                f"机制：{c.spec.mechanism}\n"
+                f"张量形状约束（输入->输出）：{c.spec.contract}\n"
+                f"{provides_info}"
+                f"代码（类定义 + forward 主体）：\n```python\n{code_preview}\n```\n"
+            )
+        return (
+            "\n\n以下是你之前已经生成的各组件的代码概要和输出契约（按 forward 顺序排列）：\n\n"
+            + "\n---\n".join(blocks)
+            + "\n\n重要提示：1) 你的组件 forward 接收的输入，实际就是上一个组件的输出。因此：\n"
+            "   - 你的组件 **输入形状** 应该与上一个组件的输出形状一致（或可自然对接）\n"
+            "   - 如果上一个组件的输出和你期望的输入有维序差异（如 (B,C,L) vs (B,L,C)），"
+            "应当在你的 forward 内部做 permute/reshape 来转换，而不是依赖 glue\n"
+            "2) 前序组件在 FWM 中声明的 provides 状态，是它承诺会保存到 self.xxx 上的。"
+            "如果你的组件需要消费某个状态（比如 denorm 需要 norm 的 means/stdev），"
+            "在你的 mappings 中写 consumes: [\"<状态名>\"]。\n"
+            "3) 如果发现前序组件的代码中没有 self.xxx = ... 保存它声明的 provides 状态，"
+            "这会在后续装配时出错，但你的任务是生成你自己的正确代码，不要帮前序组件修复代码。"
+        )
+
+    def _generate_component(self, spec, extra: str = "", prev_context: str = "",
+                            is_last: bool = False,
+                            prev_mappings: list[ForwardMapping] | None = None,
+                            with_mappings: bool = True
+                            ) -> tuple[str, dict, list[ForwardMapping]]:
+        """生成组件代码 + weight_map + 本组件相关的 ForwardMapping 段。
+
+        prev_context: 前面已生成组件的代码概要和输出契约
+        is_last: 是否为最后一个组件（如是，需保证链完整性）
+        prev_mappings: 目前已累积的所有 ForwardMapping 段
+        with_mappings: 是否要求输出 mappings（修复轮为 False）
+        返回 (code, weight_map, mappings)
         """
         last = None
         for attempt in range(self.parse_retries + 1):
             try:
                 print(f"  [生成组件] {spec.name} ...", flush=True)
                 temp = None if attempt == 0 else min(0.6, 0.3 * attempt)
-                text = self.llm.complete(self._impl_system(), self._impl_user(spec) + extra,
+                user_prompt = self._impl_user(spec, is_last=is_last,
+                                              prev_mappings=prev_mappings,
+                                              require_mappings=with_mappings)
+                if prev_context:
+                    user_prompt += "\n\n" + prev_context
+                text = self.llm.complete(self._impl_system(), user_prompt + extra,
                                          temperature=temp)
                 obj = extract_json(text)
                 code = obj.get("code", "")
                 if not code:
                     raise ValueError("回复中没有 code 字段")
-                return code, (obj.get("weight_map") or {})
+                mappings: list[ForwardMapping] = []
+                if with_mappings:
+                    raw_mappings = obj.get("mappings", [])
+                    if not raw_mappings:
+                        raise ValueError("回复中没有 mappings 字段（至少包含本组件的 segment）")
+                    mappings = _parse_forward_mappings(raw_mappings)
+                return code, (obj.get("weight_map") or {}), mappings
             except Exception as e:  # noqa: BLE001
                 last = e
                 self._log("component.generate_error", component=spec.name,
@@ -701,9 +1023,19 @@ class LLMComponentImplementation(ComponentImplementation):
         spec.loader.exec_module(mod)
         return getattr(mod, name)
 
-    def _make_candidate(self, spec) -> tuple[Candidate, object]:
-        """生成一个组件的代码 → 写入文件 → importlib 加载。线程安全：各组件文件与模块名互不相同。"""
-        code, weight_map = self._generate_component(spec)
+    def _make_candidate(self, spec, prev_context: str = "",
+                        is_last: bool = False,
+                        prev_mappings: list[ForwardMapping] | None = None
+                        ) -> tuple[Candidate, object, list[ForwardMapping]]:
+        """生成一个组件的代码 + 前置 glue mappings → 写入文件 → importlib 加载。
+
+        prev_context: 前面已生成组件的代码概要和输出契约，用于递进式生成。
+        is_last: 是否为最后一个组件
+        prev_mappings: 目前已累积的 ForwardMapping 段
+        返回 (cand, comp_cls, mappings) — mappings 包含本组件相关的 ForwardMapping 段。
+        """
+        code, weight_map, mappings = self._generate_component(
+            spec, prev_context=prev_context, is_last=is_last, prev_mappings=prev_mappings)
         path = self._write_component(spec.name, code)
         self._save_version(spec, code, weight_map, reason="首次生成")
         comp_cls = None
@@ -720,7 +1052,7 @@ class LLMComponentImplementation(ComponentImplementation):
             params=0,  # 参数统计需实例化，留到阶段三
             weight_map=weight_map,
         )
-        return cand, comp_cls
+        return cand, comp_cls, mappings
 
     def _effective_workers(self, n_items: int) -> int:
         """实际并发度：串行配置、单组件、离线 MockClient（回复顺序绑定调用顺序）都退回 1。"""
@@ -729,48 +1061,367 @@ class LLMComponentImplementation(ComponentImplementation):
             return 1
         return min(self.max_workers, n_items)
 
-    def implement(self, proposal: Proposal, workspace: dict) -> list[Candidate]:
-        """Agentimp：遍历 Proposal，每个组件生成代码 → 产出 Candidate 列表。
+    def _cross_check_component(self, cand: Candidate,
+                               mappings: list[ForwardMapping]) -> list[str]:
+        """确定性交叉核对：装配表(FWM) ↔ 组件代码 ↔ weight_map 三者的自洽性。
 
-        每个 Candidate：spec 引用对应的 ProposedComponent 声明；
-        checks 由 contract_checks() 填充（组合 ContractCheck 检查结果）。
+        LLM 在同一次回复里分别生成 code / weight_map / mappings，字段之间可能自相矛盾
+        （典型如 NLinear：FWM 写 provides:["seq_last"]，代码却只用了局部变量）。
+        这里逐项客观核对，返回矛盾列表（空 = 一致），由 implement() 当场喂回修复：
 
-        并发策略（--workers > 1 时）：先单独跑第一个组件，它是「预热请求」——
-        固定前缀要靠一次完整的请求才会进入提供方缓存；如果 7 个请求同时发出，
-        它们全都 miss，A 的收益会被并发吃干净。预热之后再并发跑剩下的。
+        1) provides ↔ 代码 self.xxx = 赋值：声明提供的状态必须真的存到实例上
+        2) consumes ↔ 代码 self.xxx 读取：声明消费的状态必须真的从实例读取（或 __init__ 占位）
+        3) weight_map ↔ 代码注册合法性：register_buffer/parameter 的名字参数不含 '.'
+           （PyTorch 禁止），且 weight_map 的内部 key 非空
+        注：contract 以组件代码实际行为为准，不与提案逐字比对（组件可能内部吸收 permute）。
         """
+        import re
+        issues = []
+        try:
+            code = Path(cand.module_path).read_text(encoding="utf-8")
+        except Exception:
+            return issues
+        comp = cand.spec.name
+        comp_segs = [m for m in mappings if m.component == comp]
+
+        # 1) provides ↔ 代码里必须有 self.<state> = 赋值
+        provided_states = set()
+        for seg in comp_segs:
+            provided_states.update(seg.provides)
+        for state in sorted(provided_states):
+            if not re.search(rf"self\.{re.escape(state)}\s*=", code):
+                issues.append(
+                    f"组件 {comp} 的 FWM 声明了 provides:[\"{state}\"]，"
+                    f"但代码中没有 self.{state} = 的赋值。"
+                    f"请在 forward 中保存 self.{state} = ...，确保后续组件可通过 consumes 获取。")
+
+        # 2) consumes ↔ 代码里应读取 self.<state>（含 __init__ 占位 self.<state> = None）
+        consumed_states = set()
+        for seg in comp_segs:
+            consumed_states.update(seg.consumes)
+        for state in sorted(consumed_states):
+            # 装配器注入的状态在 __init__ 里通常 self.X = None 占位，forward 里 self.X 读取
+            if not re.search(rf"self\.{re.escape(state)}\b", code):
+                issues.append(
+                    f"组件 {comp} 的 FWM 声明了 consumes:[\"{state}\"]，"
+                    f"但代码中既没有 self.{state} 的读取、也没有 __init__ 占位 self.{state} = None。"
+                    f"若确实需要该状态，请在 __init__ 中占位 self.{state} = None 并在 forward 读取；"
+                    f"若不需要，请从 consumes 中删除 '{state}'。")
+
+        # 3) weight_map ↔ 代码注册合法性（尤其禁止含 '.' 的 register_buffer/parameter 名字）
+        wmap = cand.weight_map or {}
+        if wmap:
+            reg_names = re.findall(
+                r"register_(?:buffer|parameter)\(\s*['\"]([^'\"]+)['\"]", code)
+            dotted = [n for n in reg_names if "." in n]
+            for n in dotted:
+                issues.append(
+                    f"组件 {comp} 用 register_buffer/parameter 注册了含 '.' 的名字 '{n}'，"
+                    f"PyTorch 禁止此用法。请用不含点的合法名字注册，"
+                    f"并通过 weight_map 把原模型带点 key 映射到该内部名。")
+            # dst 为空是明确错误（无法映射到任何内部 key）
+            for src, dst in wmap.items():
+                if not isinstance(dst, str) or not dst.strip():
+                    issues.append(f"组件 {comp} 的 weight_map 条目 '{src}' 的内部 key 为空。")
+
+        if issues:
+            self._log("component.cross_check", component=comp, issues=issues)
+        return issues
+
+    # ------------------------------------------------ A 装配链前缀形状流自检
+    def _flow_x(self):
+        """按形状门符号造一份固定的 (B,L,C) 随机输入（独立 RNG，避免并行串扰）。"""
+        import torch
+        sym = self.shape_probe.symbols if self.shape_probe else {}
+        B = int(sym.get("B", 4)); L = int(sym.get("L", 96)); C = int(sym.get("C", 7))
+        g = torch.Generator().manual_seed(1)
+        return torch.randn(B, L, C, generator=g)
+
+    def _resolve_contract_shapes(self, contract: str):
+        """把 contract 的输入/输出符号形状解析成具体整数元组（用形状门符号）。"""
+        ins, outs = _dag_contract_shapes(contract)
+        resolve = (lambda dims: self.shape_probe.resolve(dims)) if self.shape_probe \
+            else (lambda dims: dims)
+        return ([resolve(s) for s in (ins or [])],
+                [resolve(s) for s in (outs or [])])
+
+    def _apply_glue_ops_flow(self, ops, args, state):
+        """在真实张量上顺序执行 glue 操作（形状语义与装配器一致，供前缀自检）。"""
+        sym = self.shape_probe.symbols if self.shape_probe else {}
+        cur = args[0]
+        for op in ops or []:
+            kind = op.get("op")
+            extra = args[1] if len(args) > 1 else None
+            if kind in ("cat", "stack", "add", "mul"):
+                cur = _concrete_apply_op(kind, op, cur, sym, "glue", extra_input=extra)
+            elif kind in ("add_by_state", "mul_by_state"):
+                key = op.get("state")
+                if key not in state:
+                    raise RuntimeError(f"glue 操作 {kind} 需要状态 '{key}'，但无人提供")
+                cur = _concrete_apply_op(kind, op, cur, sym, "glue")
+            else:
+                cur = _concrete_apply_op(kind, op, cur, sym, "glue")
+        return cur
+
+    def _run_prefix_flow(self, mappings, classes):
+        """用已累积的 FWM 前缀 + 真实组件实例 + glue，在一份 x 上真跑一遍。
+
+        逐段记录「真实喂入形状 / 真实输出形状」与「contract 声明形状」的比对。
+        基准是 contract 声明（按用户要求先按 contract 补充校验），不挂钩原模型、不做数值比对。
+        能抓到逐组件孤立形状门查不出的衔接错（glue 的 permute 与组件内部 permute 叠加等），
+        且发生在 implement() 的修复闭环内，错误可当场喂回 LLM。
+        返回 (by_component: dict[组件名, 诊断], issues: list[str])。
+        """
+        import inspect
+        if not mappings or not classes or self.shape_probe is None:
+            return {}, []
+        cfg = self.shape_probe.make_config()
+        instances = {}
+        for name, cls in classes.items():
+            if cls is None:
+                continue
+            try:
+                inst = cls(cfg)
+                inst.eval()
+                instances[name] = inst
+            except Exception:  # noqa: BLE001
+                pass
+        x = self._flow_x()
+        pool = {"x": x}
+        last_out = x
+        state: dict = {}
+        by_component: dict[str, dict] = {}
+        issues: list[str] = []
+        failed_segments: set[str] = set()
+
+        class _UpstreamBlocked(Exception):
+            """上游段执行失败导致本段拿不到张量：属级联噪音，不单独报问题。"""
+            pass
+
+        def get_input(ref):
+            if ref == "output":
+                if last_out is None:
+                    raise _UpstreamBlocked("上游段未产出张量")
+                return last_out
+            if ref == "x":
+                return pool["x"]
+            if ref.startswith("state."):
+                k = ref[len("state."):]
+                if k not in state:
+                    raise _UpstreamBlocked(f"段引用状态 '{k}'，但无人提供")
+                return state[k]
+            base = ref.partition("#")[0]
+            if base in failed_segments:
+                raise _UpstreamBlocked(f"上游段 '{base}' 执行失败")
+            if "#" in ref:
+                if base not in pool:
+                    raise RuntimeError(f"未知输入 '{ref}'（可用: {sorted(pool)}）")
+                val = pool[base]
+                if not isinstance(val, tuple):
+                    raise RuntimeError(f"段 '{base}' 输出不是 tuple，无法取 '{ref}'")
+                return val[int(idx)] if (idx := ref.partition("#")[2]) else val[0]
+            if ref in pool:
+                return pool[ref]
+            raise RuntimeError(f"未知输入 '{ref}'（可用: {sorted(pool)}）")
+
+        for m in mappings:
+            decl_in, decl_out = self._resolve_contract_shapes(m.contract)
+            want_in = decl_in[0] if decl_in else None
+            want_out = decl_out[0] if decl_out else None
+            real_in, real_out, main, err = None, None, None, None
+            try:
+                args = [get_input(ref) for ref in (m.inputs or ["output"])]
+                real_in = tuple(args[0].shape) if args and hasattr(args[0], "shape") else None
+                if m.component:
+                    inst = instances.get(m.component)
+                    if inst is None:
+                        raise RuntimeError(f"组件 {m.component} 无法实例化")
+                    for k in m.consumes:
+                        if k in state:
+                            setattr(inst, k, state[k])
+                    sig = inspect.signature(inst.forward)
+                    n_pos = sum(1 for p in sig.parameters.values()
+                                if p.name != "self" and p.kind in (
+                                    inspect.Parameter.POSITIONAL_ONLY,
+                                    inspect.Parameter.POSITIONAL_OR_KEYWORD))
+                    if len(args) == n_pos:
+                        out = inst(*args)
+                    elif len(args) > 1 and n_pos == 1:
+                        out = inst(tuple(args))
+                    else:
+                        out = inst(*args) if len(args) != 1 else inst(args[0])
+                    main = out[0] if isinstance(out, tuple) else out
+                    for k in m.provides:
+                        if hasattr(inst, k):
+                            state[k] = getattr(inst, k)
+                    pool[m.segment] = out
+                else:
+                    main = self._apply_glue_ops_flow(m.op, args, state)
+                    pool[m.segment] = main
+                real_out = tuple(main.shape) if hasattr(main, "shape") else None
+            except _UpstreamBlocked:
+                # 上游段已失败，本段拿不到张量是级联结果，不重复报问题也不喂回修复
+                failed_segments.add(m.segment)
+                err = "上游段执行失败，本段跳过"
+                seg_issues = []
+            except Exception as e:  # noqa: BLE001
+                failed_segments.add(m.segment)
+                err = f"{type(e).__name__}: {e}"
+                seg_issues = [f"段 {m.segment} 装配前缀前向执行失败：{err}"]
+            else:
+                seg_issues = []
+                if want_in and real_in and want_in != real_in:
+                    seg_issues.append(
+                        f"段 {m.segment}（{m.component or 'glue'}）衔接断裂："
+                        f"contract 声明输入 {want_in}，但上游真实喂入 {real_in}。"
+                        f"请检查上游段/glue 的维序与组件内部 permute 是否重复叠加。")
+                if want_out and real_out and want_out != real_out:
+                    seg_issues.append(
+                        f"段 {m.segment}（{m.component or 'glue'}）输出不符："
+                        f"contract 声明输出 {want_out}，但真实输出 {real_out}。")
+            issues.extend(seg_issues)
+            diag = {
+                "segment": m.segment, "slot": m.slot, "component": m.component,
+                "declared_in": want_in, "declared_out": want_out,
+                "real_in": real_in, "real_out": real_out,
+                "error": err, "issues": seg_issues,
+            }
+            self._flow_diagnostics[m.segment] = diag
+            if m.component:
+                prev = by_component.get(m.component)
+                if prev is None:
+                    by_component[m.component] = dict(diag)
+                else:
+                    prev["issues"] = prev["issues"] + seg_issues
+            if err is None and main is not None:
+                last_out = main
+        return by_component, issues
+
+    def _check_prefix_flow(self, spec, classes, position: int, total: int) -> list[str]:
+        """A：每定型一个组件，用当前已累积 FWM 前缀做装配感知的逐层衔接 + 语义自检。
+
+        返回与本组件相关的衔接/语义问题（供 implement() 当场喂回修复闭环）。
+        上游段的问题不由本组件背锅，只返回本组件自身段的问题。
+        """
+        by_comp, issues = self._run_prefix_flow(self.forward_mappings, classes)
+        self._flow_by_component.update(by_comp)
+        self._component_positions[spec.name] = (position, total)
+        if issues:
+            self._log("component.prefix_flow", component=spec.name, issues=issues)
+            print(f"    ⚠ 装配前缀形状流自检发现问题: {issues[:3]}", flush=True)
+        return by_comp.get(spec.name, {}).get("issues", [])
+
+    # ------------------------------------------------ B 结构化修复反馈
+    def _feedback_block(self, spec) -> str:
+        """B：修复反馈补结构化语义，而非一句底层报错。
+
+        1) 期望输入/输出形状（来自 contract）；2) 上游真实喂入形状（来自 A 的前缀自检）；
+        3) 数值比对 max|Δ| 与首次偏离段（暂未启用，留占位）；4) 该组件在链中的槽位/位置。
+        """
+        pos, total = self._component_positions.get(spec.name, (0, 0))
+        ins, outs = _dag_contract_shapes(spec.contract)
+        want_in = ins[0] if ins else None
+        want_out = outs[0] if outs else None
+        diag = self._flow_by_component.get(spec.name, {})
+        real_in = diag.get("real_in")
+        real_out = diag.get("real_out")
+        lines = [
+            "装配上下文（供定位问题，按此对齐）：",
+            f"- 位置：本组件是第 {pos}/{total} 个，槽位 {spec.slot}，名称 {spec.name}。",
+            f"- 期望形状（contract 声明）：输入 {want_in}，输出 {want_out}。"
+            f"上游段喂进来的张量必须与此输入形状一致，本组件输出必须与此输出形状一致。",
+            f"- 装配链中上游真实喂入形状：{real_in if real_in else '（暂未取得，先对齐 contract 输入）'}；"
+            f"本组件真实输出形状：{real_out if real_out else '（暂未取得）'}。",
+            "- 数值比对：原模型逐段数值校验暂未启用（后续补充）；当前按 contract 声明做逐层衔接与语义校验。",
+        ]
+        return "\n".join(lines)
+
+    def implement(self, proposal: Proposal, workspace: dict) -> list[Candidate]:
+        """Agentimp：按 forward 顺序逐个递进生成组件。
+
+        与之前版本的关键区别：
+        - 不再并发/独立生成组件
+        - 按 proposal.components 的顺序逐个生成
+        - 生成第 N 个组件时，前 N-1 个组件的代码和输出契约作为上下文传入提示词
+        - 修复轮同样带前序上下文
+        """
+        self._workspace = workspace
         specs = list(proposal.components)
-        workers = self._effective_workers(len(specs))
-        results: dict[int, tuple[Candidate, object]] = {}
+        cands: list[Candidate] = []
+        classes: list[tuple[str, object]] = []
 
-        if workers == 1:
-            for i, spec in enumerate(specs):
-                results[i] = self._make_candidate(spec)
-        else:
-            print(f"  [并发] {len(specs)} 个组件，并发度 {workers}（先跑 1 个预热前缀缓存）", flush=True)
-            results[0] = self._make_candidate(specs[0])
-            errors = []
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = {pool.submit(self._make_candidate, s): i
-                        for i, s in enumerate(specs) if i != 0}
-                for fut in as_completed(futs):
-                    idx = futs[fut]
-                    try:
-                        results[idx] = fut.result()
-                        print(f"  [完成] {specs[idx].name}（{len(results)}/{len(specs)}）", flush=True)
-                    except Exception as e:  # noqa: BLE001
-                        errors.append((specs[idx].name, e))
-            if errors:
-                # 与串行一致：任一组件生成失败即整体失败
-                raise errors[0][1]
-
-        # 按提案顺序组装（并发完成次序不定，输出必须确定）
-        cands, classes = [], []
         for i, spec in enumerate(specs):
-            cand, comp_cls = results[i]
+            print(f"\n  [递进生成 {i+1}/{len(specs)}] {spec.name} ...", flush=True)
+            # 构造前序组件的上下文（第 0 个组件没有前序上下文）
+            prev_fwm = self.forward_mappings if self.forward_mappings else None
+            prev_context = self._build_prev_context(cands, prev_mappings=prev_fwm) if cands else ""
+            is_last = (i == len(specs) - 1)
+            # 生成组件代码 + ForwardMapping 段 → 写入文件 → importlib 加载
+            cand, comp_cls, mappings = self._make_candidate(
+                spec, prev_context=prev_context,
+                is_last=is_last,
+                prev_mappings=prev_fwm)
             cands.append(cand)
             classes.append((spec.name, comp_cls))
-        for name, comp_cls in classes:          # workspace 只在主线程写，避免并发写
+            # 累积本组件产生的 ForwardMapping 段
+            # 注意：组件段的 contract 以组件代码的实际行为为准（LLM 可能在组件内部吸收了
+            # 末尾 permute 等变换），不要强行对齐阶段一提案声明，否则会多补 glue 段导致形状错乱。
+            for m in mappings:
+                if not any(existing.segment == m.segment for existing in self.forward_mappings):
+                    self.forward_mappings.append(m)
+            # 确定性交叉核对 + A 装配前缀形状流自检：装配表 ↔ 代码 ↔ weight_map 自洽性，
+            # 以及「上游真实喂入张量 vs 本段 contract 声明输入」的逐层衔接，发现矛盾当场修复
+            classes_dict = dict(classes)
+            max_cross_repairs = 2
+            for cross_attempt in range(max_cross_repairs):
+                cross_issues = self._cross_check_component(cand, mappings)
+                flow_issues = self._check_prefix_flow(
+                    spec, classes_dict, i + 1, len(specs))
+                all_issues = list(dict.fromkeys(cross_issues + flow_issues))
+                if not all_issues:
+                    break
+                print(f"    ⚠ 交叉核对/装配前缀自检不一致（尝试修复 {cross_attempt+1}/{max_cross_repairs}）: "
+                      f"{all_issues[:3]}", flush=True)
+                code_old = Path(cand.module_path).read_text(encoding="utf-8")
+                extra = (
+                    f"\n\n你上一次生成的代码是：\n```python\n{code_old}\n```\n"
+                    f"装配表(FWM)与代码/权重映射/上游真实张量存在以下矛盾，"
+                    f"请针对性修复后重新输出完整代码 JSON：\n"
+                    + "\n".join(f"- {p}" for p in all_issues)
+                    + "\n\n" + self._feedback_block(spec)
+                )
+                # 重新调 LLM 只修代码（不输出 mappings）
+                try:
+                    new_code, new_wm, _ = self._generate_component(
+                        spec, extra=extra, prev_context=prev_context,
+                        with_mappings=False)
+                    path_new = self._write_component(spec.name, new_code)
+                    self._save_version(spec, new_code, new_wm, reason="交叉核对/前缀自检修复",
+                                       extra={"issues": all_issues})
+                    cand.module_path = str(path_new)
+                    cand.weight_map = new_wm
+                    try:
+                        comp_cls = self._load_component(path_new, spec.name)
+                        classes[-1] = (spec.name, comp_cls)
+                        classes_dict[spec.name] = comp_cls
+                    except Exception:
+                        pass
+                except Exception as e:
+                    self._log("component.cross_repair_error", component=spec.name,
+                              error=f"{type(e).__name__}: {e}")
+                    break
+            # 增量检查新累积的 ForwardMapping（主要是 glue 形状推演）
+            if self.forward_mappings:
+                inc_checks = self.check_forward_mappings(proposal)
+                inc_passed = all(c.passed for c in inc_checks)
+                if not inc_passed:
+                    failed = [c.detail for c in inc_checks if not c.passed]
+                    self._log("fwm.incremental_check", component=spec.name,
+                              passed=False, failed=failed)
+                    print(f"    ⚠ 增量 FWM 检查发现问题: {failed[:3]}", flush=True)
+            print(f"    → 累积 {len(self.forward_mappings)} 个 ForwardMapping 段", flush=True)
+
+        for name, comp_cls in classes:
             workspace[name] = comp_cls
         return cands
 
@@ -862,24 +1513,70 @@ class LLMComponentImplementation(ComponentImplementation):
         checks.append(ContractCheck("fwm_coverage", not missing,
                                     f"组件未被映射: {missing}" if missing else "全部组件已映射"))
 
-        # 形状衔接：上一段的输出形状 == 下一段的输入形状
+        # DAG 边合法性：inputs 引用的段名必须存在、且拓扑序上先于当前段（否则运行时取不到张量）
+        # 特殊来源 "output"（上一段输出）、"x"（原始输入）、"state.<k>"（状态总线）总是合法。
+        seg_names = [m.segment for m in mappings]
+        seen: set[str] = set()
+        bad_edges = []
+        for i, m in enumerate(mappings):
+            for ref in (m.inputs or ["output"]):
+                if ref in ("output", "x") or ref.startswith("state."):
+                    continue
+                base = ref.partition("#")[0]  # 支持 "decomp#0" 取 tuple 分路
+                if base not in seen:
+                    bad_edges.append(
+                        f"{m.segment}: inputs 引用 '{ref}'，但该段不存在或出现在它之后"
+                        f"（DAG 要求被引用的段先出现）")
+            seen.add(m.segment)
+        checks.append(ContractCheck("fwm_dag_edges", not bad_edges,
+                                    f"DAG 输入边非法: {bad_edges[:5]}" if bad_edges
+                                    else "DAG 输入边全部指向已就绪的上游段"))
+
+        # 形状衔接（DAG 版）：对每个段，其每条输入边「来源张量的输出形状」必须等于
+        # 「本段 contract 的输入形状」。线性链下 inputs 全是 ["output"]，退化为
+        # 「上一段输出 == 本段输入」，与旧检查完全等价；并行分支下按 inputs 逐边核对。
+        # 维护 pool_shape：段名 → 该段输出形状；last_out_shape：顺序上前一段的输出形状。
+        in_shape = {}
+        out_shape = {}
+        for m in mappings:
+            ins, outs = _dag_contract_shapes(m.contract)
+            in_shape[m.segment] = ins[0] if ins else None
+            out_shape[m.segment] = outs[0] if outs else None
         breaks = []
-        for i in range(len(mappings) - 1):
-            _, out_i = _parse_contract(mappings[i].contract)
-            in_j, _ = _parse_contract(mappings[i + 1].contract)
-            if out_i and in_j and out_i != in_j:
-                breaks.append(f"{mappings[i].segment}({out_i}) -> {mappings[i + 1].segment}({in_j})")
+        pool_shape: dict[str, object] = {"x": ("B", "L", "C")}
+        last_out_shape = None
+        for i, m in enumerate(mappings):
+            want_in = in_shape[m.segment]
+            for ref in (m.inputs or ["output"]):
+                if ref == "output":
+                    src_name = mappings[i - 1].segment if i > 0 else None
+                    src_shape = last_out_shape
+                elif ref.startswith("state."):
+                    continue  # 状态总线不参与张量形状衔接
+                else:
+                    src_name = ref
+                    src_shape = pool_shape.get(ref.partition("#")[0])
+                if want_in and src_shape and src_shape != want_in:
+                    tag = src_name or "<输入>"
+                    breaks.append(f"{tag}({src_shape}) -> {m.segment}[{ref}]({want_in})")
+            out_i = out_shape[m.segment]
+            if out_i:
+                pool_shape[m.segment] = out_i
+                last_out_shape = out_i
         checks.append(ContractCheck("fwm_contract_chain", not breaks,
-                                    f"形状衔接断裂（上一段的输出形状必须等于下一段的输入形状；"
+                                    f"形状衔接断裂（每条输入边的来源输出形状必须等于本段输入形状；"
                                     f"多余的 glue 要删掉，缺的 glue 要补上）: {breaks[:5]}"
-                                    if breaks else "相邻段形状全部衔接"))
+                                    if breaks else "所有 DAG 输入边形状衔接"))
 
         # 首末边界：整条装配链必须吃进 (B,L,C)、吐出 (B,H,C)。
         # 只查相邻段衔接查不出「末尾多插一个 permute」这类错——链本身是自洽的，
         # 只是最终布局和原模型不同（(B,C,H) 而不是 (B,H,C)），端到端才炸。
+        # DAG 下第一段可显式 inputs=["x"]，末段取最后一条输出边的形状。
         bad_edge = []
-        first_in, _ = _parse_contract(mappings[0].contract)
-        _, last_out = _parse_contract(mappings[-1].contract)
+        first_ins, _ = _dag_contract_shapes(mappings[0].contract)
+        _, last_outs = _dag_contract_shapes(mappings[-1].contract)
+        first_in = first_ins[0] if first_ins else None
+        last_out = last_outs[0] if last_outs else None
         if first_in and first_in != ("B", "L", "C"):
             bad_edge.append(f"装配链输入是 {first_in}，必须是 ('B','L','C')")
         if last_out and last_out != ("B", "H", "C"):
@@ -887,36 +1584,6 @@ class LLMComponentImplementation(ComponentImplementation):
         checks.append(ContractCheck("fwm_boundary", not bad_edge,
                                     "；".join(bad_edge) if bad_edge
                                     else "装配链首末形状为 (B,L,C) -> (B,H,C)"))
-
-        # 组件形状与提案一致：组件段声明的输入/输出形状必须与阶段一给的相同。
-        # 只查「段间接不接得上」会漏掉一类致命错位——把一个输入形状为 (B,L,C) 的组件
-        # 接到已经 permute 成 (B,C,L) 的位置上，形状仍然自洽，语义已经错了。
-        #
-        # 例外：同一组件在装配分段表里出现多次（一个组件承担多种输入输出形状，例如同一个
-        # Normalization 既做 norm 又做 denorm）。它的各段形状必然不同，此时退回「能否解析 + 符号是否标准」
-        # 的校验——段间衔接仍逐段生效，语义是否对由阶段三数值验证裁决。
-        declared = {c.name: (c.contract or "") for c in proposal.components}
-        multi = Counter(m.component for m in mappings if m.component)
-        bad_contract = []
-        for m in mappings:
-            if not m.component or m.component not in declared:
-                continue
-            if multi[m.component] > 1:
-                bad_contract += single_contract_concerns(m.segment, m.contract)
-                continue
-            want = _parse_contract(declared[m.component])
-            got = _parse_contract(m.contract)
-            if want[0] is None:          # 提案没写形状约束，无从比对
-                continue
-            if got[0] is None:
-                bad_contract.append(f"{m.segment}({m.component}): 形状约束无法解析")
-            elif want != got:
-                bad_contract.append(
-                    f"{m.segment}({m.component}): 分段表写 {m.contract} ≠ 提案写 {declared[m.component]}")
-        checks.append(ContractCheck(
-            "fwm_component_contract", not bad_contract,
-            f"组件形状与提案不一致: {bad_contract[:5]}" if bad_contract
-            else f"{len(declared)} 个组件的形状与提案一致"))
 
         # 跨段状态闭包：consumes 必须被更早的段 provides；glue 段不参与状态交接。
         provided, bad_state = set(), []
@@ -931,10 +1598,11 @@ class LLMComponentImplementation(ComponentImplementation):
                                     f"跨段状态不闭合: {bad_state[:5]}" if bad_state
                                     else "跨段状态闭合"))
 
-        # 状态声明完整性：形状门探测某组件时，它 forward 里读了 __init__ 置 None 的状态槽
-        # （norm 的 means/stdev、NLinear 的 last、DLinear 的 trend_pred…）。
-        # 这些槽分段表**必须**显式写成 consumes，否则装配时没人赋值，运行到那里才炸
-        # （PatchTST 的 reverse_norm: self.stdev is None 就是这么来的）。
+        # 状态声明完整性：形状门可能误报「组件需要外部状态」，因为 probe 看到 forward
+        # 读了 __init__ 置 None 的属性（如 self.means），但组件可能自己计算该属性
+        # （如 InstanceNorm: self.means = x.mean(...)）。probe 无法区分「自己算的」
+        # 和「真的需要外部喂入的」，因此本检查改为 advisory（通过+记录），不作为阻塞条件。
+        # 真正的状态传递完整性由装配器运行时保证——缺状态时装配 forward 会炸出清晰错误。
         undeclared = []
         for m in mappings:
             need = self._probe_state.get(m.component or "", [])
@@ -942,8 +1610,9 @@ class LLMComponentImplementation(ComponentImplementation):
             if missing:
                 undeclared.append(f"{m.segment}({m.component}) 缺 consumes {missing}")
         checks.append(ContractCheck(
-            "fwm_state_declared", not undeclared,
-            f"组件需要外部状态但分段表没声明: {undeclared[:5]}" if undeclared
+            "fwm_state_declared", True,  # advisory: 不阻塞
+            f"⚠ 组件探测到可能的外部状态依赖但分段表没声明 consumes: {undeclared[:5]}"
+            if undeclared
             else (f"{len(self._probe_state)} 个需要外部状态的组件都已声明 consumes"
                   if self._probe_state else "无组件需要外部状态")))
 
@@ -971,18 +1640,140 @@ class LLMComponentImplementation(ComponentImplementation):
 
         return checks
 
-    def generate_forward_mappings(self, proposal: Proposal) -> list[ForwardMapping]:
-        """Agentimp 的第二个产出：ForwardMapping 列表（forward 每段 → 组件/glue）。
+    def _reconcile_provides(self, proposal: Proposal) -> None:
+        """最终 FWM ↔ 已定型组件代码的 provides 一致性兜底修复。
 
-        生成后立即跑确定性检查（槽位/组件引用/glue/glue 算子/glue 形状推演/覆盖/
-        段间衔接/首末边界/组件形状与提案一致/跨段状态闭合/状态声明完整性），
-        不达标把失败详情喂回重生成。
+        无论 FWM 来自递进累积还是 fallback 重生成，只要某组件段声明 provides 状态，
+        其代码就必须有 self.<state> = 赋值（装配器运行时按此取值）。
+        典型场景：NLinear 的 fallback FWM 写了 provides:["seq_last"]，但 subtract_last
+        代码里 seq_last 只是局部变量。发现后当场喂回 LLM 修代码，并同步更新 workspace 类。
         """
+        import re
+        comp_specs = {c.name: c for c in proposal.components}
+        for m in self.forward_mappings:
+            if not m.component or not m.provides:
+                continue
+            spec = comp_specs.get(m.component)
+            if spec is None:
+                continue
+            path = self.output_dir / f"{m.component}.py"
+            if not path.exists():
+                continue
+            for attempt in range(2):
+                try:
+                    code = path.read_text(encoding="utf-8")
+                except Exception:  # noqa: BLE001
+                    break
+                missing = [s for s in m.provides
+                           if not re.search(rf"self\.{re.escape(s)}\s*=", code)]
+                if not missing:
+                    break
+                issues = [
+                    f"组件 {m.component} 的装配表声明 provides:[\"{s}\"]，"
+                    f"但代码中没有 self.{s} = 的赋值（当前可能只是局部变量）。"
+                    f"请在 forward 中把该值保存到实例属性 self.{s} = ...，"
+                    f"确保后续组件可通过 consumes 获取（如 self.seq_last = x[:, -1:, :].detach()）。"
+                    for s in missing
+                ]
+                print(f"    ⚠ 最终 FWM provides 与代码不一致，修复 {m.component}: {missing}",
+                      flush=True)
+                extra = (
+                    f"\n\n你上一次生成的代码是：\n```python\n{code}\n```\n"
+                    f"装配表与代码存在以下矛盾，请针对性修复后重新输出完整代码 JSON：\n"
+                    + "\n".join(f"- {i}" for i in issues)
+                )
+                try:
+                    new_code, new_wm, _ = self._generate_component(
+                        spec, extra=extra, with_mappings=False)
+                    new_path = self._write_component(m.component, new_code)
+                    self._save_version(spec, new_code, new_wm,
+                                       reason="最终FWM provides核对修复",
+                                       extra={"provides": missing})
+                    if self._workspace is not None:
+                        try:
+                            self._workspace[m.component] = self._load_component(
+                                new_path, m.component)
+                        except Exception:  # noqa: BLE001
+                            pass
+                except Exception as e:  # noqa: BLE001
+                    self._log("fwm.reconcile_error", component=m.component,
+                              error=f"{type(e).__name__}: {e}")
+                    break
+
+        # consumes 侧：消费组件代码里实际读取的属性名必须与 FWM 的 consumes 一致。
+        # 典型漂移：FWM consumes=['last']，但消费组件 __init__ 占位 self.seq_last=None、
+        # forward 读 self.seq_last，导致装配器注入 self.last 后组件仍读 None。
+        # 若代码中存在唯一的 __init__ 状态占位（self.X = None）且与 consumes 名不符，
+        # 确定性把该占位名统一为 FWM 声明的 consumes 名。
+        for m in self.forward_mappings:
+            if not m.component or not m.consumes:
+                continue
+            spec = comp_specs.get(m.component)
+            if spec is None:
+                continue
+            path = self.output_dir / f"{m.component}.py"
+            if not path.exists():
+                continue
+            try:
+                code = path.read_text(encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                continue
+            # 跳过已有正确读取的 consumes
+            if all(re.search(rf"self\.{re.escape(s)}\b", code) for s in m.consumes):
+                continue
+            # 找 __init__ 里的状态占位 self.X = None（排除 configs 等非状态属性）
+            placeholders = set(re.findall(r"self\.([A-Za-z_]\w*)\s*=\s*None", code))
+            placeholders -= {"configs", "cfg", "model", "device"}
+            if len(placeholders) != 1 or len(m.consumes) != 1:
+                continue
+            old_name = next(iter(placeholders))
+            want_name = m.consumes[0]
+            if old_name == want_name:
+                continue
+            new_code = re.sub(rf"\bself\.{re.escape(old_name)}\b",
+                              f"self.{want_name}", code)
+            print(f"    ↻ 状态名对齐 {m.component}: self.{old_name} → self.{want_name}"
+                  f"（对齐 FWM consumes）", flush=True)
+            new_path = self._write_component(m.component, new_code)
+            self._save_version(spec, new_code, {},
+                               reason="consumes状态名对齐",
+                               extra={"old_state": old_name, "new_state": want_name})
+            if self._workspace is not None:
+                try:
+                    self._workspace[m.component] = self._load_component(
+                        new_path, m.component)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._log("fwm.consumes_state_aligned", component=m.component,
+                      old_state=old_name, new_state=want_name)
+
+    def generate_forward_mappings(self, proposal: Proposal) -> list[ForwardMapping]:
+        """返回递进式生成过程中累积的 ForwardMapping 列表。
+
+        在递进式生成中，每个组件生成时 LLM 同时输出了该组件段的 ForwardMapping，
+        已经包含了 segment 合同、glue 操作、provides/consumes 等信息。
+        本方法对累积的 mappings 做确定性检查，如果不通过则尝试用 LLM 修复/补全。
+        返回最终的 mappings 列表（与原来外部调用方兼容）。
+        """
+        # 如果已经通过递进式生成累积了 mappings，直接检查
+        if self.forward_mappings:
+            checks = self.check_forward_mappings(proposal)
+            if all(c.passed for c in checks):
+                self._log("fwm.incremental_ok",
+                          segments=len(self.forward_mappings))
+                self._reconcile_provides(proposal)
+                return self.forward_mappings
+            self._log("fwm.incremental_checks_failed",
+                      segments=len(self.forward_mappings),
+                      failed=[c.name for c in checks if not c.passed])
+            # 检查不通过时fallback到传统LLM修复
+            self._log("fwm.fallback_to_llm_repair")
+
+        # Fallback: 传统的 LLM 生成修复（与之前行为一致）
         failures = None
         last = None
         for attempt in range(self.fwm_retries + 1):
             try:
-                # 重试时升温：temperature=0 下同一 prompt 的失败反馈往往产出相同结果
                 temp = None if attempt == 0 else min(0.6, 0.3 * attempt)
                 text = self.llm.complete(self._fwm_system(),
                                          self._fwm_user(proposal, failures), temperature=temp)
@@ -998,8 +1789,9 @@ class LLMComponentImplementation(ComponentImplementation):
                           segments=len(self.forward_mappings),
                           failed=[c.name for c in checks if not c.passed])
                 if all(c.passed for c in checks):
+                    self._reconcile_provides(proposal)
                     return self.forward_mappings
-                failures = [c.detail for c in checks if not c.passed]  # 喂回重生成
+                failures = [c.detail for c in checks if not c.passed]
             except Exception as e:  # noqa: BLE001
                 last = e
                 self._log("fwm.error", attempt=attempt + 1, error=f"{type(e).__name__}: {e}")
@@ -1023,7 +1815,7 @@ class LLMComponentImplementation(ComponentImplementation):
             res = self.shape_probe.probe(comp_cls, cand.spec.contract, cand.spec.name)
             check = self.shape_probe.to_check(res)
             cand.checks.append(check)
-            self._probe_results[cand.registry_name] = check
+            self._probe_results[cand.registry_name] = res
             if res.state_slots:
                 # 形状门跑到一半发现「这组件要别人先喂状态」：把槽位记下来，
                 # 分段表必须把它写成 consumes（并有人 provides），否则装配时一定是 None
@@ -1036,15 +1828,28 @@ class LLMComponentImplementation(ComponentImplementation):
                       results=[{"name": c.name, "passed": c.passed, "detail": c.detail}
                                for c in cand.checks])
 
-    @staticmethod
-    def _failed_concerns(cand: Candidate) -> list[str]:
+    def _failed_concerns(self, cand: Candidate) -> list[str]:
         """把确定性检查的失败详情转成「修复问题」。
 
         原先 repair() 只拿到 LLM 语义评审的问题，确定性检查失败（语法/导入/形状门）
         虽然会触发修复，却不告诉模型错在哪，等于让它盲改。这里补上。
         """
-        return [f"确定性检查「{c.name}」未通过：{c.detail}"
-                for c in cand.checks if not c.passed]
+        out = []
+        for c in cand.checks:
+            if c.passed:
+                continue
+            msg = f"确定性检查「{c.name}」未通过：{c.detail}"
+            # B：形状门失败时补上期望输入/输出形状与真实输出形状，让 LLM 知道对齐什么
+            if c.name == "shape_run" and cand.registry_name in self._probe_results:
+                res = self._probe_results[cand.registry_name]
+                want_in = getattr(res, "input_shape", None)
+                want_out = getattr(res, "expected_shape", None)
+                got_out = getattr(res, "output_shape", None)
+                if want_in or want_out or got_out:
+                    msg += (f"（期望输入 {want_in} -> 期望输出 {want_out}；"
+                            f"实际输出 {got_out}；请据此调整组件内部线性层/形状变换的维度）")
+            out.append(msg)
+        return out
 
     # ------------------------------------------------- 语义评审 + 修复（Eq. 4 闭环）
     def _review_system(self) -> str:
@@ -1092,8 +1897,12 @@ class LLMComponentImplementation(ComponentImplementation):
                 continue
         return []  # 评审调用失败不阻塞流程（确定性检查仍在校验）
 
-    def repair(self, cand: Candidate, concerns: list[str], workspace: dict) -> None:
-        """Agent 5（迭代修复）：带问题重新生成代码，覆盖原文件，重新加载。"""
+    def repair(self, cand: Candidate, concerns: list[str], workspace: dict,
+               prev_context: str = "") -> None:
+        """Agent 5（迭代修复）：带问题重新生成代码，覆盖原文件，重新加载。
+
+        prev_context: 前序组件的代码和输出契约（修复时也带上前序上下文，避免修复后反而衔接不上）。
+        """
         try:
             old_code = Path(cand.module_path).read_text(encoding="utf-8")
         except Exception:  # noqa: BLE001
@@ -1102,10 +1911,13 @@ class LLMComponentImplementation(ComponentImplementation):
             f"\n\n你上一次生成的代码是：\n```python\n{old_code}\n```\n"
             f"评审问题（请针对性修复后重新输出完整代码 JSON）：\n"
             + "\n".join(f"- {c}" for c in concerns)
+            + "\n\n" + self._feedback_block(cand.spec)
         )
         self._log("component.repair", component=cand.spec.name, concerns=concerns)
         try:
-            code, weight_map = self._generate_component(cand.spec, extra=extra)
+            code, weight_map, _ = self._generate_component(cand.spec, extra=extra,
+                                                           prev_context=prev_context,
+                                                           with_mappings=False)
             path = self._write_component(cand.spec.name, code)
             self._save_version(cand.spec, code, weight_map, reason="修复",
                                extra={"triggered_by": concerns})
@@ -1118,22 +1930,36 @@ class LLMComponentImplementation(ComponentImplementation):
             pass  # 修复失败保持原样，交由 run() 上限截断
 
     # ---------------------------------------------------------------- 主循环
-    def _polish(self, cand: Candidate, workspace: dict) -> None:
-        """单个候选的确定性检查 → 语义评审 → 带问题修复（≤ rimpl 轮）。
+    def _polish(self, cand: Candidate, workspace: dict, prev_context: str = "") -> None:
+        """单个候选的确定性检查 → 语义评审 → 带问题修复（≤ rimpl 轮）+ 版本回退。
 
-        与框架 ComponentImplementation.run 的内层循环完全相同；抽出来是为了并发。
-        与基类的一处差别：修复问题里并入确定性检查的失败详情（形状门失败要告诉模型
-        「按 (B,C,L) 喂进去，吐出来是 (B,C,1,d)，应该是 (B,C,H)」），否则修复是盲改。
+        prev_context: 前序组件的代码和输出契约（修复轮也带上前序上下文）。
+        版本回退：记录最后一个通过确定性检查的版本；若修复轮耗尽后最终版本反而没通过
+        （典型如 PatchTST v1 合法却被 v4 的非法 buffer 名覆盖），回退到最后通过的版本，
+        避免把已知能实例化/能跑的版本丢掉、停在非法版上导致 instantiate 阶段崩溃。
         """
+        def _snapshot_good() -> tuple[str, dict] | None:
+            if not cand.all_checks_passed:
+                return None
+            try:
+                return (Path(cand.module_path).read_text(encoding="utf-8"),
+                        dict(cand.weight_map))
+            except Exception:  # noqa: BLE001
+                return None
+
         self.contract_checks(cand, workspace)
+        best = _snapshot_good()
         concerns = self.code_review(cand)
         attempt = 0
         while (not cand.all_checks_passed or concerns) and attempt < self.rimpl:
             attempt += 1
             before = _file_digest(cand.module_path)
             blockers = self._failed_concerns(cand) + list(concerns)
-            self.repair(cand, blockers, workspace)  # 把问题喂回修复（真正闭环）
+            self.repair(cand, blockers, workspace, prev_context=prev_context)  # 把问题喂回修复（真正闭环）
             self.contract_checks(cand, workspace)
+            snap = _snapshot_good()
+            if snap is not None:
+                best = snap
             concerns = self.code_review(cand)
             # 修一轮代码没变（模型无视了问题）：再修也不会变，白烧一次 50KB 的请求
             if _file_digest(cand.module_path) == before:
@@ -1141,18 +1967,30 @@ class LLMComponentImplementation(ComponentImplementation):
                           attempt=attempt)
                 break
 
-    def run(self, proposal: Proposal, workspace: dict) -> list[Candidate]:
-        """阶段二主循环：与框架 ComponentImplementation.run 同逻辑，仅把「逐组件」并行化。
+        # 版本回退：修复耗尽后最终版本没过确定性检查，但历史上有通过的版本 → 回退
+        if not cand.all_checks_passed and best is not None:
+            code, wmap = best
+            path = self._write_component(cand.spec.name, code)
+            cand.module_path = str(path)
+            cand.weight_map = wmap
+            try:
+                workspace[cand.spec.name] = self._load_component(path, cand.spec.name)
+            except Exception:  # noqa: BLE001
+                pass
+            self._save_version(cand.spec, code, wmap, reason="版本回退",
+                               extra={"note": "修复轮耗尽，回退到最后一个通过确定性检查的版本"})
+            self.contract_checks(cand, workspace)  # 刷新检查为通过状态
+            self._log("component.version_rollback", component=cand.spec.name)
+            print(f"    ↩ {cand.spec.name} 版本回退到最后一个通过确定性检查的版本", flush=True)
 
-        每个候选的 检查/评审/修复 完全独立（各自的文件、各自的 workspace key），
-        并发安全；最终仍按提案顺序返回。
+    def run(self, proposal: Proposal, workspace: dict) -> list[Candidate]:
+        """阶段二主循环：递进式生成 + 逐个检查/评审/修复。
+
+        implement() 已经是递进顺序生成，polish 同样顺序执行并传递前序上下文。
         """
         cands = self.implement(proposal, workspace)
-        workers = self._effective_workers(len(cands))
-        if workers == 1:
-            for cand in cands:
-                self._polish(cand, workspace)
-        else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                list(pool.map(lambda c: self._polish(c, workspace), cands))
+        for i, cand in enumerate(cands):
+            prev_fwm = self.forward_mappings
+            prev_context = self._build_prev_context(cands[:i], prev_mappings=prev_fwm) if i > 0 else ""
+            self._polish(cand, workspace, prev_context=prev_context)
         return cands

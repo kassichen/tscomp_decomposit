@@ -74,6 +74,10 @@ class LLMDecompositionProposal(DecompositionProposal):
         self.state_dict_shapes = state_dict_shapes or {}   # {key: shape}
 
     # ---------------------------------------------------------------- prompts
+    def _source_text(self) -> str:
+        """完整源码文本，与 stage2 格式一致。"""
+        return "\n\n".join(f"===== {p} =====\n{c}" for p, c in self.source_files.items())
+
     def _explore_system(self) -> str:
         return (
             "你是时间序列预测模型拆解 Agent 的「探索者」(Agentexp)。"
@@ -141,7 +145,8 @@ class LLMDecompositionProposal(DecompositionProposal):
             )
             weight_schema = ', "weight_keys": ["<该组件拥有的 key>"]'
         return (
-            f"模型：{self.model_name}\n"
+            f"模型：{self.model_name}\n\n"
+            f"以下是该模型的完整源码：\n\n{self._source_text()}\n\n"
             f"现有组件池（可复用/参考）：{list(pool.keys()) or '（空）'}\n\n"
             f"探索证据：\n{evidence}\n\n"
             f"可用的功能槽位（slot 必须从下面选；每行是「槽位名: 全局形状参考（说明）」）：\n{slot_text}\n\n"

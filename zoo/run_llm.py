@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import importlib
 import inspect
 import json
@@ -160,7 +161,7 @@ def run_one(name: str, llm_factory, workers: int, recorder=None,
     try:
         out["stage"] = "stage1"
         stage1 = LLMDecompositionProposal(
-            llm=llm, source_files=source_files, model_name=model_name, rp=3,
+            llm=llm, source_files=source_files, model_name=model_name, rp=2,
             use_weight_structure=True, state_dict_shapes=shapes)
         proposal = stage1.run(model=None, pool={})
         out["proposal"] = {
@@ -224,8 +225,8 @@ def run_one(name: str, llm_factory, workers: int, recorder=None,
         out["checks"] = [{"name": ck.name, "passed": ck.passed, "detail": ck.detail}
                          for ck in stage2.check_forward_mappings(proposal)]
         out["fwm"] = [{"segment": m.segment, "slot": m.slot, "component": m.component,
-                       "contract": m.contract, "op": m.op, "provides": m.provides,
-                       "consumes": m.consumes} for m in fwm]
+                       "contract": m.contract, "op": m.op, "inputs": m.inputs,
+                       "provides": m.provides, "consumes": m.consumes} for m in fwm]
         if recorder is not None:
             recorder.save_json(f"{name}/fwm/final.json", out["fwm"])
 
@@ -242,13 +243,13 @@ def run_one(name: str, llm_factory, workers: int, recorder=None,
 
         out["stage"] = "assemble"
         segs = [Seg(m.segment, m.slot, m.component, m.contract, m.op,
-                    m.provides, m.consumes) for m in fwm]
+                    m.provides, m.consumes, m.inputs) for m in fwm]
         f_c = Assembled({k: v for k, v in instances.items() if v is not None}, segs, cfg)
         f_c.eval()
 
         out["stage"] = "verify"
-        torch.manual_seed(1)
-        x = torch.randn(4, cfg.seq_len, cfg.enc_in)
+        g = torch.Generator().manual_seed(1)  # 独立 RNG，避免多模型并行时全局种子互相干扰
+        x = torch.randn(4, cfg.seq_len, cfg.enc_in, generator=g)
         with torch.no_grad():
             y0 = _forward_model(model, x)
             y1 = f_c(x)
@@ -330,10 +331,29 @@ def main():
 
     results = []
     try:
-        for name in names:
-            if recorder is not None:
-                recorder.event("model.enter", model_key=name)
-            results.append(run_one(name, factory, args.workers, recorder, args.save_prompts))
+        model_workers = max(1, min(args.workers, len(names)))
+        if model_workers == 1:
+            for name in names:
+                if recorder is not None:
+                    recorder.event("model.enter", model_key=name)
+                results.append(run_one(name, factory, args.workers, recorder, args.save_prompts))
+        else:
+            print(f"[并行] {len(names)} 个模型，模型级并发度 {model_workers}", flush=True)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=model_workers) as pool:
+                futs = {}
+                for name in names:
+                    if recorder is not None:
+                        recorder.event("model.enter", model_key=name)
+                    futs[pool.submit(run_one, name, factory, args.workers,
+                                     recorder, args.save_prompts)] = name
+                for fut in concurrent.futures.as_completed(futs):
+                    try:
+                        results.append(fut.result())
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[{futs[fut]}] 顶层异常: {e}", flush=True)
+            # 按命令行顺序输出汇总，避免并行完成顺序不定
+            order = {n: i for i, n in enumerate(names)}
+            results.sort(key=lambda r: order.get(r["key"], 999))
     finally:
         if recorder is not None:
             recorder.write_manifest(
