@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "instance_normalization",
+      "source_location": "PatchTST.py: Model.forecast() lines 80-84",
+      "description": "对输入序列进行实例归一化：减去均值，除以标准差，用于缓解分布偏移。",
+      "stage": "preprocessing",
+      "dimension": "B x L x D",
+      "input_spec": "x_enc: [B, L, D]",
+      "output_spec": "x_enc: [B, L, D] (归一化后)",
+      "confidence": 1.0
+    },
+    {
+      "name": "patch_embedding",
+      "source_location": "Embed.py: PatchEmbedding.forward() lines 175-185",
+      "description": "将每个变量的序列分割成重叠的patch，并通过线性层映射到d_model维，加上位置编码。",
+      "stage": "embedding_tokenization",
+      "dimension": "B x nvars x L -> (B*nvars) x patch_num x d_model",
+      "input_spec": "x_enc: [B, nvars, L] (permuted from [B, L, D])",
+      "output_spec": "enc_out: [B*nvars, patch_num, d_model]; n_vars: int",
+      "confidence": 1.0
+    },
+    {
+      "name": "transformer_encoder",
+      "source_location": "PatchTST.py: Model.forecast() lines 87-91; Transformer_EncDec.py: Encoder, EncoderLayer",
+      "description": "多层Transformer编码器，包含多头自注意力和前馈网络，层归一化，残差连接。",
+      "stage": "encoder",
+      "dimension": "(B*nvars) x patch_num x d_model",
+      "input_spec": "enc_out: [B*nvars, patch_num, d_model]",
+      "output_spec": "enc_out: [B*nvars, patch_num, d_model]",
+      "confidence": 1.0
+    },
+    {
+      "name": "reshape_and_flatten_head",
+      "source_location": "PatchTST.py: Model.forecast() lines 92-97; FlattenHead.forward() lines 18-24",
+      "description": "将编码器输出reshape为[B, nvars, d_model, patch_num]，然后展平最后两维并通过线性层映射到pred_len。",
+      "stage": "decoder",
+      "dimension": "B x nvars x d_model x patch_num -> B x nvars x pred_len",
+      "input_spec": "enc_out: [B, nvars, d_model, patch_num] (after reshape and permute)",
+      "output_spec": "dec_out: [B, nvars, pred_len]",
+      "confidence": 1.0
+    },
+    {
+      "name": "denormalization",
+      "source_location": "PatchTST.py: Model.forecast() lines 99-103",
+      "description": "将预测结果乘以标准差并加回均值，恢复原始尺度。",
+      "stage": "postprocessing",
+      "dimension": "B x pred_len x D",
+      "input_spec": "dec_out: [B, pred_len, D] (after permute)",
+      "output_spec": "dec_out: [B, pred_len, D] (去归一化后)",
+      "confidence": 1.0
+    }
+  ],
+  "forward_walkthrough": "1. 输入 x_enc [B, L, D] 进入 forecast 方法。\n2. preprocessing: 计算均值 means [B,1,D] 和标准差 stdev [B,1,D]，执行 x_enc = (x_enc - means) / stdev。\n3. 转置 x_enc 为 [B, D, L] (即 [B, nvars, seq_len])。\n4. embedding_tokenization: PatchEmbedding 对每个变量序列进行 padding、unfold 得到 patch，reshape 为 [B*nvars, patch_num, patch_len]，线性映射到 d_model，加位置编码，输出 [B*nvars, patch_num, d_model]。\n5. encoder: 多层 Transformer Encoder (自注意力 + FFN)，保持形状 [B*nvars, patch_num, d_model]。\n6. reshape: 将输出 reshape 为 [B, nvars, patch_num, d_model]，再 permute 为 [B, nvars, d_model, patch_num]。\n7. decoder (预测头): FlattenHead 展平最后两维得到 [B, nvars, d_model*patch_num]，线性映射到 [B, nvars, pred_len]，再 permute 为 [B, pred_len, D]。\n8. postprocessing: 去归一化 dec_out = dec_out * stdev + means，返回 dec_out[:, -pred_len:, :]。",
+  "summary": "PatchTST 模型采用粗粒度机制：预处理阶段进行实例归一化；嵌入阶段通过 PatchEmbedding 将时间序列分割为 patch 并映射为 token；编码阶段使用标准 Transformer Encoder；解码阶段仅由一个线性预测头完成，无自回归解码器；后处理阶段进行去归一化恢复原始尺度。整体流程清晰，符合时序预测的典型范式。"
+}

@@ -1,0 +1,137 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "B x L x D -> B x L x D",
+      "source_location": "PatchTST.py: Model.forecast() lines 80-84",
+      "input_spec": "x_enc: [B, L, D]",
+      "output_spec": "x_enc: [B, L, D] (归一化后)",
+      "weight_source": [],
+      "rationale": "实例归一化，缓解分布偏移，是时序预测的常见预处理步骤。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "B x D x L -> (B*D) x patch_num x d_model",
+      "source_location": "Embed.py: PatchEmbedding.forward() lines 175-185",
+      "input_spec": "x_enc: [B, D, L] (permuted from [B, L, D])",
+      "output_spec": "enc_out: [B*D, patch_num, d_model]; n_vars: int",
+      "weight_source": [
+        "PatchEmbedding.value_embedding.weight",
+        "PatchEmbedding.position_embedding.pe"
+      ],
+      "rationale": "将每个变量的序列分割成重叠patch，线性映射到d_model并加位置编码，是PatchTST的核心嵌入方式。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "(B*D) x patch_num x d_model -> (B*D) x patch_num x d_model",
+      "source_location": "PatchTST.py: Model.forecast() lines 87-91; Transformer_EncDec.py: Encoder, EncoderLayer",
+      "input_spec": "enc_out: [B*D, patch_num, d_model]",
+      "output_spec": "enc_out: [B*D, patch_num, d_model]",
+      "weight_source": [
+        "EncoderLayer.attention.*",
+        "EncoderLayer.conv1.weight",
+        "EncoderLayer.conv2.weight",
+        "EncoderLayer.norm1.*",
+        "EncoderLayer.norm2.*"
+      ],
+      "rationale": "标准Transformer编码器，包含多头自注意力和前馈网络，是模型的主要特征提取器。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "no_op",
+      "source_location": "",
+      "input_spec": "",
+      "output_spec": "",
+      "weight_source": [],
+      "rationale": "PatchTST没有自回归解码器，预测头属于postprocessing阶段。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "B x D x d_model x patch_num -> B x pred_len x D",
+      "source_location": "PatchTST.py: Model.forecast() lines 92-103; FlattenHead.forward() lines 18-24",
+      "input_spec": "enc_out: [B, D, d_model, patch_num] (after reshape and permute)",
+      "output_spec": "dec_out: [B, pred_len, D] (去归一化后)",
+      "weight_source": [
+        "FlattenHead.linear.weight",
+        "FlattenHead.linear.bias"
+      ],
+      "rationale": "包含预测头（展平+线性映射）和逆归一化，将编码器输出转换为最终预测并恢复原始尺度。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "instance_normalization",
+      "disposition": "merge_into",
+      "target": "preprocessing",
+      "reason": "实例归一化是预处理的标准操作，直接合并到preprocessing组件。"
+    },
+    {
+      "name": "patch_embedding",
+      "disposition": "merge_into",
+      "target": "embedding_tokenization",
+      "reason": "PatchEmbedding是嵌入和分词的核心，合并到embedding_tokenization组件。"
+    },
+    {
+      "name": "transformer_encoder",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "Transformer编码器是唯一的编码组件，直接映射到encoder槽位。"
+    },
+    {
+      "name": "reshape_and_flatten_head",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "预测头属于后处理阶段，与逆归一化一起构成postprocessing。"
+    },
+    {
+      "name": "denormalization",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "逆归一化是后处理的标准步骤，合并到postprocessing组件。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "input x_enc [B, L, D]",
+      "output_to": "embedding_tokenization",
+      "note": "实例归一化，输出归一化后的x_enc [B, L, D]"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing",
+      "output_to": "encoder",
+      "note": "转置为[B, D, L]，进行patch嵌入，输出[B*D, patch_num, d_model]"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization",
+      "output_to": "postprocessing",
+      "note": "多层Transformer编码，保持形状[B*D, patch_num, d_model]"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "",
+      "output_to": "",
+      "note": "no_op，无实际计算"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "encoder",
+      "output_to": "output",
+      "note": "reshape为[B, D, d_model, patch_num]，展平后线性映射到pred_len，再permute为[B, pred_len, D]，最后逆归一化"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "decoder_as_separate_component",
+      "reason": "PatchTST没有自回归解码器，预测头属于postprocessing，因此decoder设为no_op。"
+    }
+  ],
+  "summary": "PatchTST模型被规划为5个粗粒度组件：preprocessing（实例归一化）、embedding_tokenization（PatchEmbedding）、encoder（Transformer编码器）、decoder（no_op）、postprocessing（预测头+逆归一化）。整体流程清晰，符合时序预测的典型范式，所有机制均被合理合并或拒绝。"
+}

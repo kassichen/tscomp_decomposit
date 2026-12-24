@@ -1,0 +1,214 @@
+{
+  "model_key": "patchtst",
+  "model": "PATCHTST",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\patchtst_20261218_172715",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 33,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 31,
+    "mapped_component_tensors": 31,
+    "unmapped_component_tensors": 0
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "PreprocessingSlot",
+      "dimension": "d_model -> enc_in; reversible channel-wise instance normalization",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 4,
+        "mapped_params": 4,
+        "declared_entries": 4,
+        "declared_missing": [
+          "input_proj.weight<-preprocessing.input_proj.weight",
+          "input_proj.bias<-preprocessing.input_proj.bias",
+          "revin_layer.affine_weight<-preprocessing.revin_layer.affine_weight",
+          "revin_layer.affine_bias<-preprocessing.revin_layer.affine_bias"
+        ],
+        "fallback_used": [
+          "input_proj.weight==input_proj.weight",
+          "input_proj.bias==input_proj.bias",
+          "revin_layer.affine_weight==revin_layer.affine_weight",
+          "revin_layer.affine_bias==revin_layer.affine_bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "EmbeddingTokenizationSlot",
+      "dimension": "patch_len -> d_model tokens with learnable d_model positional encoding",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 3,
+        "mapped_params": 3,
+        "declared_entries": 3,
+        "declared_missing": [
+          "patch_embedding.value_embedding.weight<-embedding_tokenization.patch_embedding.value_embedding.weight",
+          "patch_embedding.value_embedding.bias<-embedding_tokenization.patch_embedding.value_embedding.bias",
+          "pos_encoding.pe<-embedding_tokenization.pos_encoding.pe"
+        ],
+        "fallback_used": [
+          "patch_embedding.value_embedding.weight==patch_embedding.value_embedding.weight",
+          "patch_embedding.value_embedding.bias==patch_embedding.value_embedding.bias",
+          "pos_encoding.pe==pos_encoding.pe"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "EncoderSlot",
+      "dimension": "d_model -> d_model",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 24,
+        "mapped_params": 24,
+        "declared_entries": 12,
+        "declared_missing": [],
+        "fallback_used": [
+          "encoder_layers.0.self_attn.in_proj_weight==encoder_layers.0.self_attn.in_proj_weight",
+          "encoder_layers.0.self_attn.in_proj_bias==encoder_layers.0.self_attn.in_proj_bias",
+          "encoder_layers.0.self_attn.out_proj.weight==encoder_layers.0.self_attn.out_proj.weight",
+          "encoder_layers.0.self_attn.out_proj.bias==encoder_layers.0.self_attn.out_proj.bias",
+          "encoder_layers.0.norm1.weight==encoder_layers.0.norm1.weight",
+          "encoder_layers.0.norm1.bias==encoder_layers.0.norm1.bias",
+          "encoder_layers.0.norm2.weight==encoder_layers.0.norm2.weight",
+          "encoder_layers.0.norm2.bias==encoder_layers.0.norm2.bias",
+          "encoder_layers.0.ff.0.weight==encoder_layers.0.ff.0.weight",
+          "encoder_layers.0.ff.0.bias==encoder_layers.0.ff.0.bias",
+          "encoder_layers.0.ff.3.weight==encoder_layers.0.ff.3.weight",
+          "encoder_layers.0.ff.3.bias==encoder_layers.0.ff.3.bias",
+          "encoder_layers.1.self_attn.in_proj_weight==encoder_layers.1.self_attn.in_proj_weight",
+          "encoder_layers.1.self_attn.in_proj_bias==encoder_layers.1.self_attn.in_proj_bias",
+          "encoder_layers.1.self_attn.out_proj.weight==encoder_layers.1.self_attn.out_proj.weight",
+          "encoder_layers.1.self_attn.out_proj.bias==encoder_layers.1.self_attn.out_proj.bias",
+          "encoder_layers.1.norm1.weight==encoder_layers.1.norm1.weight",
+          "encoder_layers.1.norm1.bias==encoder_layers.1.norm1.bias",
+          "encoder_layers.1.norm2.weight==encoder_layers.1.norm2.weight",
+          "encoder_layers.1.norm2.bias==encoder_layers.1.norm2.bias",
+          "encoder_layers.1.ff.0.weight==encoder_layers.1.ff.0.weight",
+          "encoder_layers.1.ff.0.bias==encoder_layers.1.ff.0.bias",
+          "encoder_layers.1.ff.3.weight==encoder_layers.1.ff.3.weight",
+          "encoder_layers.1.ff.3.bias==encoder_layers.1.ff.3.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "DecoderSlot",
+      "dimension": "none",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "PostprocessingSlot",
+      "dimension": "d_model * patch_num -> pred_len; output (B, pred_len, enc_in)",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 4,
+        "declared_missing": [
+          "head.linear.weight<-postprocessing.head.linear.weight",
+          "head.linear.bias<-postprocessing.head.linear.bias"
+        ],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "external x: Tensor (B, L, d_model); optional tau/delta are not part of preprocessing.",
+      "output": "SlotEnvelope(value=x_norm: Tensor (B, L, enc_in), state=RevINState)",
+      "adapter_note": "Apply preprocessing.input_proj to convert d_model to enc_in. If revin=True, compute detached per-sample/per-channel mean and std over time, normalize, apply learned affine parameters, and retain the statistics and parameter references in RevINState. If revin=False, only input_proj is applied."
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "preprocessing SlotEnvelope(value: (B, L, enc_in), state).",
+      "output": "embedding_tokenization SlotEnvelope(value=tokens: (B*enc_in, patch_num, d_model), state).",
+      "adapter_note": "Transpose to (B, enc_in, L), apply replicate padding of patch_len-stride when positive, unfold into overlapping patches, linearly project each patch to d_model, fold batch and channel axes, and add the learnable positional encoding."
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "embedding_tokenization SlotEnvelope(value: (B*enc_in, patch_num, d_model), state), plus optional attn_mask.",
+      "output": "encoder SlotEnvelope(value=encoded_tokens: (B*enc_in, patch_num, d_model), state).",
+      "adapter_note": "No dimensional adapter is required. Pass attn_mask unchanged into every encoder layer. Each layer applies MHA and dropout on the first residual branch, LayerNorm, then FFN and a second residual branch followed by LayerNorm."
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoder SlotEnvelope(value: (B*enc_in, patch_num, d_model), state).",
+      "output": "The identical encoder SlotEnvelope.",
+      "adapter_note": "True identity passthrough with no parameters and no state mutation. This explicitly covers the absence of an explicit decoder in the source."
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "decoder SlotEnvelope(value: (B*enc_in, patch_num, d_model), state).",
+      "output": "prediction: Tensor (B, pred_len, enc_in)",
+      "adapter_note": "Restore the channel axis to obtain (B, enc_in, patch_num, d_model), select the shared or individual FlattenHead, flatten patch and model dimensions, predict pred_len values directly, permute to (B, pred_len, enc_in), and finally apply inverse RevIN when the carried state contains normalization statistics."
+    }
+  ],
+  "notes": "实现严格保留源码的外部输入约定：模型输入是 (B, L, d_model)，随后由 preprocessing.input_proj 投影为实际时间序列通道 enc_in；这不同于直接接收原始 (B, L, enc_in) 的常见 PatchTST 实现。tau 和 delta 在原模型中未使用，固定装配中也明确忽略。attn_mask 原样传递给所有 MultiheadAttention 层。RevINState 是组件间的显式辅助上下文，用于避免在 preprocessing 和 postprocessing 之间建立隐藏的全局状态依赖。decoder 槽位无参数并返回完全相同的输入对象。postprocessing 的动态预测头覆盖 shared individual=False 和 per-variable individual=True 两条分支，并修正了原源码在 individual=True 时仍访问 self.head.linear 所产生的条件检查错误；该修正只影响头的重建判定，不改变有效模型的计算语义。若运行时 patch_num 超出按 seq_len 构造的位置编码容量，组件会显式报错，避免发生不明确的广播错误。装配后 state_dict 使用槽位前缀，例如 preprocessing.input_proj.weight、encoder.encoder_layers.0.self_attn.in_proj_weight 和 postprocessing.head.linear.weight；components.weight_mapping 给出了它们与原 PatchTSTBackbone state_dict key 的对应关系。"
+}

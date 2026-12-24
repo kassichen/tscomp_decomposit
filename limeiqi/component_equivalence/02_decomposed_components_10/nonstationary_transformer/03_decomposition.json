@@ -1,0 +1,269 @@
+{
+  "files": [
+    {
+      "path": "components/preprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass Projector(nn.Module):\n    def __init__(self, enc_in, seq_len, hidden_dims, hidden_layers, output_dim, kernel_size=3):\n        super().__init__()\n        padding = 1 if torch.__version__ >= '1.5.0' else 2\n        self.series_conv = nn.Conv1d(\n            in_channels=seq_len,\n            out_channels=1,\n            kernel_size=kernel_size,\n            padding=padding,\n            padding_mode='circular',\n            bias=False,\n        )\n        layers = [nn.Linear(2 * enc_in, hidden_dims[0]), nn.ReLU()]\n        for i in range(hidden_layers - 1):\n            layers += [nn.Linear(hidden_dims[i], hidden_dims[i + 1]), nn.ReLU()]\n        layers += [nn.Linear(hidden_dims[-1], output_dim, bias=False)]\n        self.backbone = nn.Sequential(*layers)\n\n    def forward(self, x, stats):\n        # x: [B, S, E], stats: [B, 1, E]\n        batch_size = x.shape[0]\n        x = self.series_conv(x)\n        x = torch.cat([x, stats], dim=1)\n        x = x.view(batch_size, -1)\n        return self.backbone(x)\n\n\nclass Preprocessing(nn.Module):\n    \"\"\"Task-specific normalization, statistics, tau/delta estimation and forecast input construction.\"\"\"\n\n    def __init__(self, enc_in, seq_len, label_len, pred_len, hidden_dims, hidden_layers):\n        super().__init__()\n        self.label_len = label_len\n        self.pred_len = pred_len\n        self.tau_learner = Projector(\n            enc_in=enc_in,\n            seq_len=seq_len,\n            hidden_dims=hidden_dims,\n            hidden_layers=hidden_layers,\n            output_dim=1,\n        )\n        self.delta_learner = Projector(\n            enc_in=enc_in,\n            seq_len=seq_len,\n            hidden_dims=hidden_dims,\n            hidden_layers=hidden_layers,\n            output_dim=seq_len,\n        )\n\n    def forward(self, x_enc, task_name, x_dec=None, mask=None):\n        x_raw = x_enc.clone().detach()\n\n        if task_name == 'imputation':\n            mean_enc = torch.sum(x_enc, dim=1) / torch.sum(mask == 1, dim=1)\n            mean_enc = mean_enc.unsqueeze(1).detach()\n            x_norm = x_enc - mean_enc\n            x_norm = x_norm.masked_fill(mask == 0, 0)\n            std_enc = torch.sqrt(\n                torch.sum(x_norm * x_norm, dim=1)\n                / torch.sum(mask == 1, dim=1)\n                + 1e-5\n            )\n            std_enc = std_enc.unsqueeze(1).detach()\n            x_norm = x_norm / std_enc\n            encoder_input = x_norm\n        else:\n            mean_enc = x_enc.mean(1, keepdim=True).detach()\n            if task_name == 'classification':\n                std_enc = torch.sqrt(\n                    torch.var(x_enc - mean_enc, dim=1, keepdim=True, unbiased=False) + 1e-5\n                ).detach()\n                encoder_input = x_enc\n            else:\n                x_norm = x_enc - mean_enc\n                std_enc = torch.sqrt(\n                    torch.var(x_norm, dim=1, keepdim=True, unbiased=False) + 1e-5\n                ).detach()\n                encoder_input = x_norm / std_enc\n\n        tau = self.tau_learner(x_raw, std_enc)\n        tau = torch.clamp(tau, max=80.0).exp()\n        delta = self.delta_learner(x_raw, mean_enc)\n\n        x_dec_new = None\n        if task_name in ('long_term_forecast', 'short_term_forecast'):\n            if x_dec is None:\n                raise ValueError('x_dec is required for forecast tasks')\n            history = encoder_input[:, -self.label_len:, :]\n            future = torch.zeros_like(x_dec[:, -self.pred_len:, :])\n            x_dec_new = torch.cat([history, future], dim=1).to(encoder_input.device).clone()\n\n        return {\n            'x_enc': encoder_input,\n            'x_raw': x_raw,\n            'mean_enc': mean_enc,\n            'std_enc': std_enc,\n            'tau': tau,\n            'delta': delta,\n            'x_dec_new': x_dec_new,\n        }\n"
+    },
+    {
+      "path": "components/embedding_tokenization.py",
+      "content": "import torch\nimport torch.nn as nn\n\nfrom layers.Embed import DataEmbedding\n\n\nclass EmbeddingTokenization(nn.Module):\n    \"\"\"Converts values, positions and optional temporal marks into d_model tokens.\"\"\"\n\n    def __init__(self, enc_in, dec_in, d_model, embed, freq, dropout, task_name):\n        super().__init__()\n        self.task_name = task_name\n        self.enc_embedding = DataEmbedding(enc_in, d_model, embed, freq, dropout)\n        self.dec_embedding = None\n        if task_name in ('long_term_forecast', 'short_term_forecast'):\n            self.dec_embedding = DataEmbedding(dec_in, d_model, embed, freq, dropout)\n\n    def forward(self, x_enc, x_mark_enc=None, x_dec_new=None, x_mark_dec=None):\n        # Classification intentionally follows the original model and does not use x_mark_enc\n        # in DataEmbedding; the mark is later used as a padding mask by postprocessing.\n        if self.task_name == 'classification':\n            enc_tokens = self.enc_embedding(x_enc, None)\n        else:\n            enc_tokens = self.enc_embedding(x_enc, x_mark_enc)\n\n        dec_tokens = None\n        if self.dec_embedding is not None:\n            if x_dec_new is None:\n                raise ValueError('x_dec_new is required when decoder embedding is enabled')\n            dec_tokens = self.dec_embedding(x_dec_new, x_mark_dec)\n\n        return {\n            'enc_tokens': enc_tokens,\n            'dec_tokens': dec_tokens,\n        }\n"
+    },
+    {
+      "path": "components/encoder.py",
+      "content": "import torch\nimport torch.nn as nn\n\nfrom layers.SelfAttention_Family import AttentionLayer, DSAttention\nfrom layers.Transformer_EncDec import Encoder, EncoderLayer\n\n\nclass EncoderComponent(nn.Module):\n    \"\"\"Shared non-causal DSAttention encoder with convolutional feed-forward blocks.\"\"\"\n\n    def __init__(self, d_model, n_heads, d_ff, dropout, activation, e_layers, factor):\n        super().__init__()\n        layers = []\n        for _ in range(e_layers):\n            layers.append(\n                EncoderLayer(\n                    AttentionLayer(\n                        DSAttention(\n                            False,\n                            factor,\n                            attention_dropout=dropout,\n                            output_attention=False,\n                        ),\n                        d_model,\n                        n_heads,\n                    ),\n                    d_model,\n                    d_ff,\n                    dropout=dropout,\n                    activation=activation,\n                )\n            )\n        self.encoder = Encoder(layers, norm_layer=nn.LayerNorm(d_model))\n\n    def forward(self, enc_tokens, tau, delta, attn_mask=None):\n        enc_out, attns = self.encoder(\n            enc_tokens,\n            attn_mask=attn_mask,\n            tau=tau,\n            delta=delta,\n        )\n        return {\n            'enc_out': enc_out,\n            'attns': attns,\n        }\n"
+    },
+    {
+      "path": "components/decoder.py",
+      "content": "import torch.nn as nn\n\nfrom layers.SelfAttention_Family import AttentionLayer, DSAttention\nfrom layers.Transformer_EncDec import Decoder, DecoderLayer\n\n\nclass DecoderComponent(nn.Module):\n    \"\"\"Explicit decoder used only by forecast tasks; otherwise a true identity no-op.\"\"\"\n\n    def __init__(self, d_model, n_heads, d_ff, dropout, activation, d_layers, factor, c_out, task_name):\n        super().__init__()\n        self.enabled = task_name in ('long_term_forecast', 'short_term_forecast')\n        self.decoder = None\n        if self.enabled:\n            layers = []\n            for _ in range(d_layers):\n                layers.append(\n                    DecoderLayer(\n                        AttentionLayer(\n                            DSAttention(\n                                True,\n                                factor,\n                                attention_dropout=dropout,\n                                output_attention=False,\n                            ),\n                            d_model,\n                            n_heads,\n                        ),\n                        AttentionLayer(\n                            DSAttention(\n                                False,\n                                factor,\n                                attention_dropout=dropout,\n                                output_attention=False,\n                            ),\n                            d_model,\n                            n_heads,\n                        ),\n                        d_model,\n                        d_ff,\n                        dropout=dropout,\n                        activation=activation,\n                    )\n                )\n            self.decoder = Decoder(\n                layers,\n                norm_layer=nn.LayerNorm(d_model),\n                projection=nn.Linear(d_model, c_out, bias=True),\n            )\n\n    def forward(self, dec_tokens, enc_out, tau, delta, x_mask=None, cross_mask=None):\n        if not self.enabled:\n            # The non-forecast path never calls a decoder in the reference model.\n            # This explicit identity makes the component a valid no-op adapter.\n            return {'dec_out': dec_tokens, 'attns': None}\n\n        dec_out = self.decoder(\n            dec_tokens,\n            enc_out,\n            x_mask=x_mask,\n            cross_mask=cross_mask,\n            tau=tau,\n            delta=delta,\n        )\n        return {'dec_out': dec_out, 'attns': None}\n"
+    },
+    {
+      "path": "components/postprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass Postprocessing(nn.Module):\n    \"\"\"Task-specific output heads, denormalization, masking and output reshaping.\"\"\"\n\n    def __init__(self, d_model, seq_len, c_out, num_class, dropout, task_name):\n        super().__init__()\n        self.task_name = task_name\n        self.projection = None\n        self.act = None\n        self.dropout = None\n\n        if task_name == 'imputation' or task_name == 'anomaly_detection':\n            self.projection = nn.Linear(d_model, c_out, bias=True)\n        elif task_name == 'classification':\n            self.act = F.gelu\n            self.dropout = nn.Dropout(dropout)\n            self.projection = nn.Linear(d_model * seq_len, num_class)\n\n    def forward(self, enc_out=None, dec_out=None, mean_enc=None, std_enc=None, x_mark_enc=None):\n        if self.task_name in ('long_term_forecast', 'short_term_forecast'):\n            if dec_out is None or mean_enc is None or std_enc is None:\n                raise ValueError('forecast requires dec_out, mean_enc and std_enc')\n            output = dec_out * std_enc + mean_enc\n            return output[:, -self.pred_len:, :]\n\n        if self.task_name in ('imputation', 'anomaly_detection'):\n            if enc_out is None or mean_enc is None or std_enc is None:\n                raise ValueError('encoder output and normalization statistics are required')\n            output = self.projection(enc_out)\n            output = output * std_enc + mean_enc\n            return output\n\n        if self.task_name == 'classification':\n            if enc_out is None or x_mark_enc is None:\n                raise ValueError('classification requires enc_out and x_mark_enc')\n            output = self.act(enc_out)\n            output = self.dropout(output)\n            output = output * x_mark_enc.unsqueeze(-1)\n            output = output.reshape(output.shape[0], -1)\n            return self.projection(output)\n\n        raise ValueError('unsupported task_name: {}'.format(self.task_name))\n\n    def set_forecast_length(self, pred_len):\n        self.pred_len = pred_len\n"
+    }
+  ],
+  "components": [
+    {
+      "name": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "批次维、时间维、变量维",
+      "files": [
+        "components/preprocessing.py"
+      ],
+      "source_location": "Nonstationary_Transformer.py: Projector, Model.forecast, Model.imputation, Model.anomaly_detection, Model.classification",
+      "input_spec": "x_enc: [B, S, E]; forecast additionally x_dec: [B, L_dec, E]; imputation additionally mask: [B, S]; task_name selects the statistics and normalization branch.",
+      "output_spec": "x_enc: [B, S, E] (normalized for forecast/imputation/anomaly_detection, unchanged for classification); mean_enc: [B, 1, E]; std_enc: [B, 1, E]; tau: [B, 1]; delta: [B, S]; x_dec_new: [B, label_len + pred_len, E] or None.",
+      "weight_mapping": {
+        "preprocessing.tau_learner.series_conv.weight": "tau_learner.series_conv.weight",
+        "preprocessing.tau_learner.backbone.0.weight": "tau_learner.backbone.0.weight",
+        "preprocessing.tau_learner.backbone.0.bias": "tau_learner.backbone.0.bias",
+        "preprocessing.tau_learner.backbone.2.weight": "tau_learner.backbone.2.weight",
+        "preprocessing.tau_learner.backbone.2.bias": "tau_learner.backbone.2.bias",
+        "preprocessing.tau_learner.backbone.4.weight": "tau_learner.backbone.4.weight",
+        "preprocessing.delta_learner.series_conv.weight": "delta_learner.series_conv.weight",
+        "preprocessing.delta_learner.backbone.0.weight": "delta_learner.backbone.0.weight",
+        "preprocessing.delta_learner.backbone.0.bias": "delta_learner.backbone.0.bias",
+        "preprocessing.delta_learner.backbone.2.weight": "delta_learner.backbone.2.weight",
+        "preprocessing.delta_learner.backbone.2.bias": "delta_learner.backbone.2.bias",
+        "preprocessing.delta_learner.backbone.4.weight": "delta_learner.backbone.4.weight"
+      },
+      "adapter_notes": [
+        "The reference Model computes tau from std_enc and delta from mean_enc; this ordering is preserved.",
+        "Imputation statistics are computed only over positions where mask == 1.",
+        "Forecast x_dec_new concatenates the final label_len normalized history values with pred_len zero values."
+      ],
+      "rationale": "Centralizes task-dependent statistics, normalization, de-stationary factor estimation and the forecast decoder input construction without changing their original semantics."
+    },
+    {
+      "name": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "变量维、时间维、时间特征维、模型维",
+      "files": [
+        "components/embedding_tokenization.py"
+      ],
+      "source_location": "Embed.py: TokenEmbedding, PositionalEmbedding, TemporalEmbedding, TimeFeatureEmbedding, DataEmbedding; Nonstationary_Transformer.py: Model.__init__ and task forward methods",
+      "input_spec": "x_enc: [B, S, E]; optional x_mark_enc: [B, S, M_mark]; forecast x_dec_new: [B, label_len + pred_len, E]; optional x_mark_dec: [B, label_len + pred_len, M_mark].",
+      "output_spec": "enc_tokens: [B, S, d_model]; dec_tokens: [B, label_len + pred_len, d_model] for forecast tasks or None otherwise.",
+      "weight_mapping": {
+        "embedding_tokenization.enc_embedding.value_embedding.tokenConv.weight": "enc_embedding.value_embedding.tokenConv.weight",
+        "embedding_tokenization.enc_embedding.temporal_embedding.hour_embed.weight": "enc_embedding.temporal_embedding.hour_embed.weight",
+        "embedding_tokenization.enc_embedding.temporal_embedding.weekday_embed.weight": "enc_embedding.temporal_embedding.weekday_embed.weight",
+        "embedding_tokenization.enc_embedding.temporal_embedding.day_embed.weight": "enc_embedding.temporal_embedding.day_embed.weight",
+        "embedding_tokenization.enc_embedding.temporal_embedding.month_embed.weight": "enc_embedding.temporal_embedding.month_embed.weight",
+        "embedding_tokenization.enc_embedding.temporal_embedding.embed.weight": "enc_embedding.temporal_embedding.embed.weight",
+        "embedding_tokenization.dec_embedding.value_embedding.tokenConv.weight": "dec_embedding.value_embedding.tokenConv.weight",
+        "embedding_tokenization.dec_embedding.temporal_embedding.hour_embed.weight": "dec_embedding.temporal_embedding.hour_embed.weight",
+        "embedding_tokenization.dec_embedding.temporal_embedding.weekday_embed.weight": "dec_embedding.temporal_embedding.weekday_embed.weight",
+        "embedding_tokenization.dec_embedding.temporal_embedding.day_embed.weight": "dec_embedding.temporal_embedding.day_embed.weight",
+        "embedding_tokenization.dec_embedding.temporal_embedding.month_embed.weight": "dec_embedding.temporal_embedding.month_embed.weight",
+        "embedding_tokenization.dec_embedding.temporal_embedding.embed.weight": "dec_embedding.temporal_embedding.embed.weight"
+      },
+      "adapter_notes": [
+        "The original DataEmbedding is used without semantic changes.",
+        "Classification calls DataEmbedding with x_mark=None, matching the reference implementation; x_mark_enc is consumed later as a padding mask.",
+        "Fixed positional encodings are registered buffers in DataEmbedding and therefore are not trainable state_dict parameters."
+      ],
+      "rationale": "Preserves the parallel value, position and optional temporal embedding branches and their dropout fusion."
+    },
+    {
+      "name": "encoder",
+      "class_name": "EncoderComponent",
+      "dimension": "批次维、序列维、多头维、模型维",
+      "files": [
+        "components/encoder.py"
+      ],
+      "source_location": "Transformer_EncDec.py: EncoderLayer, Encoder; SelfAttention_Family.py: AttentionLayer, DSAttention",
+      "input_spec": "enc_tokens: [B, S, d_model]; tau: [B, 1]; delta: [B, S]; optional attn_mask.",
+      "output_spec": "enc_out: [B, S, d_model]; attns: list of per-layer attention outputs, normally all None because output_attention=False.",
+      "weight_mapping": {
+        "encoder.encoder.attn_layers.0.attention.query_projection.weight": "encoder.attn_layers.0.attention.query_projection.weight",
+        "encoder.encoder.attn_layers.0.attention.query_projection.bias": "encoder.attn_layers.0.attention.query_projection.bias",
+        "encoder.encoder.attn_layers.0.attention.key_projection.weight": "encoder.attn_layers.0.attention.key_projection.weight",
+        "encoder.encoder.attn_layers.0.attention.key_projection.bias": "encoder.attn_layers.0.attention.key_projection.bias",
+        "encoder.encoder.attn_layers.0.attention.value_projection.weight": "encoder.attn_layers.0.attention.value_projection.weight",
+        "encoder.encoder.attn_layers.0.attention.value_projection.bias": "encoder.attn_layers.0.attention.value_projection.bias",
+        "encoder.encoder.attn_layers.0.attention.out_projection.weight": "encoder.attn_layers.0.attention.out_projection.weight",
+        "encoder.encoder.attn_layers.0.attention.out_projection.bias": "encoder.attn_layers.0.attention.out_projection.bias",
+        "encoder.encoder.attn_layers.0.conv1.weight": "encoder.attn_layers.0.conv1.weight",
+        "encoder.encoder.attn_layers.0.conv1.bias": "encoder.attn_layers.0.conv1.bias",
+        "encoder.encoder.attn_layers.0.conv2.weight": "encoder.attn_layers.0.conv2.weight",
+        "encoder.encoder.attn_layers.0.conv2.bias": "encoder.attn_layers.0.conv2.bias",
+        "encoder.encoder.attn_layers.0.norm1.weight": "encoder.attn_layers.0.norm1.weight",
+        "encoder.encoder.attn_layers.0.norm1.bias": "encoder.attn_layers.0.norm1.bias",
+        "encoder.encoder.attn_layers.0.norm2.weight": "encoder.attn_layers.0.norm2.weight",
+        "encoder.encoder.attn_layers.0.norm2.bias": "encoder.attn_layers.0.norm2.bias",
+        "encoder.encoder.norm.weight": "encoder.norm.weight",
+        "encoder.encoder.norm.bias": "encoder.norm.bias"
+      },
+      "adapter_notes": [
+        "The mapping lists the first layer explicitly; additional layers follow the same indexed pattern.",
+        "DSAttention uses score=(QK^T)*tau+delta, followed by scale and softmax.",
+        "Each layer preserves the attention residual, normalization and 1x1 convolutional feed-forward residual."
+      ],
+      "rationale": "Implements the shared non-causal encoder backbone used by all four task families."
+    },
+    {
+      "name": "decoder",
+      "class_name": "DecoderComponent",
+      "dimension": "批次维、解码查询长度维、编码序列维、多头维、模型维",
+      "files": [
+        "components/decoder.py"
+      ],
+      "source_location": "Transformer_EncDec.py: DecoderLayer, Decoder; SelfAttention_Family.py: AttentionLayer, DSAttention; Nonstationary_Transformer.py: Model.__init__ and Model.forecast",
+      "input_spec": "Forecast: dec_tokens: [B, label_len + pred_len, d_model], enc_out: [B, S, d_model], tau: [B, 1], delta: [B, S]. Non-forecast tasks do not instantiate or call the decoder.",
+      "output_spec": "Forecast: dec_out: [B, label_len + pred_len, c_out] after the decoder projection. Non-forecast no-op: the explicit identity path returns dec_tokens unchanged and has no parameters.",
+      "weight_mapping": {
+        "decoder.decoder.layers.0.self_attention.query_projection.weight": "decoder.layers.0.self_attention.query_projection.weight",
+        "decoder.decoder.layers.0.self_attention.query_projection.bias": "decoder.layers.0.self_attention.query_projection.bias",
+        "decoder.decoder.layers.0.self_attention.key_projection.weight": "decoder.layers.0.self_attention.key_projection.weight",
+        "decoder.decoder.layers.0.self_attention.key_projection.bias": "decoder.layers.0.self_attention.key_projection.bias",
+        "decoder.decoder.layers.0.self_attention.value_projection.weight": "decoder.layers.0.self_attention.value_projection.weight",
+        "decoder.decoder.layers.0.self_attention.value_projection.bias": "decoder.layers.0.self_attention.value_projection.bias",
+        "decoder.decoder.layers.0.self_attention.out_projection.weight": "decoder.layers.0.self_attention.out_projection.weight",
+        "decoder.decoder.layers.0.self_attention.out_projection.bias": "decoder.layers.0.self_attention.out_projection.bias",
+        "decoder.decoder.layers.0.cross_attention.query_projection.weight": "decoder.layers.0.cross_attention.query_projection.weight",
+        "decoder.decoder.layers.0.cross_attention.query_projection.bias": "decoder.layers.0.cross_attention.query_projection.bias",
+        "decoder.decoder.layers.0.cross_attention.key_projection.weight": "decoder.layers.0.cross_attention.key_projection.weight",
+        "decoder.decoder.layers.0.cross_attention.key_projection.bias": "decoder.layers.0.cross_attention.key_projection.bias",
+        "decoder.decoder.layers.0.cross_attention.value_projection.weight": "decoder.layers.0.cross_attention.value_projection.weight",
+        "decoder.decoder.layers.0.cross_attention.value_projection.bias": "decoder.layers.0.cross_attention.value_projection.bias",
+        "decoder.decoder.layers.0.cross_attention.out_projection.weight": "decoder.layers.0.cross_attention.out_projection.weight",
+        "decoder.decoder.layers.0.cross_attention.out_projection.bias": "decoder.layers.0.cross_attention.out_projection.bias",
+        "decoder.decoder.layers.0.conv1.weight": "decoder.layers.0.conv1.weight",
+        "decoder.decoder.layers.0.conv1.bias": "decoder.layers.0.conv1.bias",
+        "decoder.decoder.layers.0.conv2.weight": "decoder.layers.0.conv2.weight",
+        "decoder.decoder.layers.0.conv2.bias": "decoder.layers.0.conv2.bias",
+        "decoder.decoder.layers.0.norm1.weight": "decoder.layers.0.norm1.weight",
+        "decoder.decoder.layers.0.norm1.bias": "decoder.layers.0.norm1.bias",
+        "decoder.decoder.layers.0.norm2.weight": "decoder.layers.0.norm2.weight",
+        "decoder.decoder.layers.0.norm2.bias": "decoder.layers.0.norm2.bias",
+        "decoder.decoder.layers.0.norm3.weight": "decoder.layers.0.norm3.weight",
+        "decoder.decoder.layers.0.norm3.bias": "decoder.layers.0.norm3.bias",
+        "decoder.decoder.norm.weight": "decoder.norm.weight",
+        "decoder.decoder.norm.bias": "decoder.norm.bias",
+        "decoder.decoder.projection.weight": "decoder.projection.weight",
+        "decoder.decoder.projection.bias": "decoder.projection.bias"
+      },
+      "adapter_notes": [
+        "For long_term_forecast and short_term_forecast, decoder is enabled and receives the decoder tokens and encoder output.",
+        "For imputation, anomaly_detection and classification, the decoder module is an explicit parameter-free identity no-op and is not invoked in the actual task forward.",
+        "Self-attention uses the triangular causal mask generated by DSAttention when x_mask is None; cross-attention is non-causal."
+      ],
+      "rationale": "Keeps the explicit decoder as a conditional forecast component and prevents task-specific linear heads from being incorrectly treated as decoder components."
+    },
+    {
+      "name": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "输出时间维、输出变量维或类别维",
+      "files": [
+        "components/postprocessing.py"
+      ],
+      "source_location": "Nonstationary_Transformer.py: Model.forward, Model.forecast, Model.imputation, Model.anomaly_detection, Model.classification",
+      "input_spec": "Forecast: dec_out: [B, label_len + pred_len, c_out], mean_enc and std_enc: [B, 1, E]. Imputation/anomaly_detection: enc_out: [B, S, d_model], mean_enc and std_enc. Classification: enc_out: [B, S, d_model], x_mark_enc: [B, S, M_mark].",
+      "output_spec": "Forecast: [B, pred_len, c_out]; imputation: [B, S, c_out]; anomaly_detection: [B, S, c_out]; classification: [B, num_class].",
+      "weight_mapping": {
+        "postprocessing.projection.weight": "projection.weight",
+        "postprocessing.projection.bias": "projection.bias"
+      },
+      "adapter_notes": [
+        "For forecast tasks the projection is owned by the decoder component; postprocessing only performs denormalization and temporal slicing.",
+        "For imputation and anomaly_detection, postprocessing owns the d_model to c_out projection.",
+        "For classification, postprocessing owns the d_model*seq_len to num_class projection and applies GELU, dropout, mark masking and flattening.",
+        "The forecast pred_len must be set through set_forecast_length before use."
+      ],
+      "rationale": "Centralizes output heads and final output transformations while preserving task-specific normalization and masking semantics."
+    }
+  ],
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,S,E], x_dec [B,L_dec,E] or None, mask [B,S] or None, task_name",
+      "output": "encoder_input [B,S,E], mean_enc [B,1,E], std_enc [B,1,E], tau [B,1], delta [B,S], x_dec_new or None",
+      "adapter_note": "Select the imputation branch when mask is provided and task_name is imputation; otherwise select the task-specific mean/std branch. Classification deliberately leaves encoder_input unnormalized."
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "encoder_input [B,S,E], optional x_mark_enc [B,S,M_mark], optional x_dec_new [B,label_len+pred_len,E], optional x_mark_dec",
+      "output": "enc_tokens [B,S,d_model], dec_tokens [B,label_len+pred_len,d_model] or None",
+      "adapter_note": "Forecast tasks require x_dec_new. The encoder and decoder embeddings are parallel branches whose outputs are concatenated conceptually only through the component dictionary; no tensor concatenation is performed."
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "enc_tokens [B,S,d_model], tau [B,1], delta [B,S], attn_mask=None",
+      "output": "enc_out [B,S,d_model], attns list",
+      "adapter_note": "Apply the same tau and delta to every encoder layer. Encoder output is the cross-attention memory for forecast tasks and the direct hidden representation for the other tasks."
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "Forecast only: dec_tokens [B,label_len+pred_len,d_model], enc_out [B,S,d_model], tau [B,1], delta [B,S], x_mask=None, cross_mask=None",
+      "output": "Forecast only: dec_out [B,label_len+pred_len,c_out]",
+      "adapter_note": "This component is enabled only for long_term_forecast and short_term_forecast. For all other task names it is not called in the actual forward; if invoked directly, it performs a parameter-free identity operation."
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "Forecast: dec_out, mean_enc, std_enc; imputation/anomaly_detection: enc_out, mean_enc, std_enc; classification: enc_out, x_mark_enc",
+      "output": "Task-specific final tensor",
+      "adapter_note": "Forecast denormalizes and slices the final pred_len positions. Imputation and anomaly detection denormalize their projected encoder outputs. Classification applies nonlinear activation, dropout, mark masking, flatten and class projection."
+    },
+    {
+      "order": 6,
+      "component": "preprocessing -> embedding_tokenization",
+      "input": "task_name='long_term_forecast' or task_name='short_term_forecast'",
+      "output": "normalized history/zero future input, embedding tokens, tau and delta",
+      "adapter_note": "The forecast branch is the only branch that creates x_dec_new and a decoder embedding."
+    },
+    {
+      "order": 7,
+      "component": "embedding_tokenization -> encoder",
+      "input": "enc_tokens and tau/delta",
+      "output": "enc_out",
+      "adapter_note": "The encoder consumes only the encoder token stream; decoder tokens are routed separately."
+    },
+    {
+      "order": 8,
+      "component": "embedding_tokenization -> decoder -> postprocessing",
+      "input": "dec_tokens, enc_out, tau, delta and normalization statistics",
+      "output": "forecast result",
+      "adapter_note": "The decoder receives the encoder output as cross-attention key/value. The decoder projection is already applied before postprocessing."
+    },
+    {
+      "order": 9,
+      "component": "encoder -> postprocessing",
+      "input": "enc_out, mean_enc, std_enc for imputation or anomaly_detection; enc_out and x_mark_enc for classification",
+      "output": "imputation, anomaly_detection or classification result",
+      "adapter_note": "The decoder slot is skipped entirely for these branches. Classification does not apply denormalization."
+    },
+    {
+      "order": 10,
+      "component": "full forward dispatcher",
+      "input": "x_enc, x_mark_enc, x_dec, x_mark_dec, mask and task_name",
+      "output": "The output shape defined by the selected task",
+      "adapter_note": "The dispatcher must select preprocessing, embedding, optional decoder and postprocessing according to task_name, and must not send a decoder input into postprocessing for non-forecast tasks."
+    }
+  ],
+  "notes": "The component files rely on the repository's existing layers.Embed, layers.Transformer_EncDec and layers.SelfAttention_Family implementations for exact DataEmbedding, Encoder/Decoder, AttentionLayer and DSAttention semantics. The five slots are coarse-grained and are not decomposed into additional leaf components. The decoder is a true conditional component: it is parameter-free and identity-like for non-forecast tasks and is not used in their actual forward path. Forecast postprocessing assumes set_forecast_length(pred_len) is called during assembly. State-dict mappings use the original model key names as source names; repeated encoder or decoder layers follow the same indexed naming pattern. Fixed positional buffers and non-trainable fixed temporal embeddings are intentionally not represented as trainable weights."
+}

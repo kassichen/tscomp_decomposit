@@ -1,0 +1,147 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "按 batch 和变量沿时间维归一化",
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection()",
+      "input_spec": "预测或异常检测：x_enc [B, L, N]；插补：x_enc [B, L, N]、mask [B, L, N]；分类任务不进入此组件",
+      "output_spec": "归一化序列 [B, L, N]，同时产生供后处理使用的 means [B, 1, N] 和 stdev [B, 1, N]；分类分支保持原输入不变",
+      "weight_source": [],
+      "rationale": "承载各任务的数据尺度处理。预测和异常检测按每个样本、每个变量的时间维均值与标准差归一化；插补仅依据 mask 中有效位置计算统计量并清零无效位置。统计量在计算后 detach，本身不含可学习权重。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "变量维 N 映射为 d_model；预测分支的时间长度由 seq_len 扩展为 seq_len + pred_len",
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection(), Model.classification()；Embed.py: DataEmbedding, TokenEmbedding, PositionalEmbedding, TemporalEmbedding, TimeFeatureEmbedding",
+      "input_spec": "归一化或原始的 x_enc [B, L, N]；可选时间标记 x_mark_enc [B, L, M]。预测分支中 L=seq_len",
+      "output_spec": "常规任务输出 [B, L, d_model]；预测分支经 predict_linear 输出 [B, seq_len + pred_len, d_model]",
+      "weight_source": [
+        "TokenEmbedding.tokenConv 的可学习 Conv1d 权重",
+        "TemporalEmbedding 或 TimeFeatureEmbedding 的可学习嵌入参数与线性投影权重",
+        "固定正弦位置编码，无可学习参数",
+        "预测分支 predict_linear 的可学习 Linear 权重和偏置"
+      ],
+      "rationale": "将变量观测转换为模型 token，并融合位置和时间信息。预测分支使用沿时间维的线性扩展，将预测区间加入编码输入；插补、异常检测和分类保留原序列长度。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "时间维展开为周期网格维；模型维在 d_model、d_ff、d_model 之间变换",
+      "source_location": "TimesNet.py: TimesBlock, FFT_for_Period；Conv_Blocks.py: Inception_Block_V1",
+      "input_spec": "预测分支：[B, seq_len + pred_len, d_model]；其他任务：[B, L, d_model]",
+      "output_spec": "与任务输入时间长度对应的编码表示 [B, T_e, d_model]，其中预测分支 T_e=seq_len+pred_len，其他任务通常 T_e=L",
+      "weight_source": [
+        "各 TimesBlock 中两个 Inception_Block_V1 的 Conv2d 权重和偏置",
+        "各 TimesBlock 主干 LayerNorm 的缩放参数和偏置",
+        "FFT_for_Period 与 softmax 周期聚合为无参数计算"
+      ],
+      "rationale": "作为唯一主干编码器，串联 e_layers 个 TimesBlock。每个块通过 FFT 发现 top_k 候选周期，将序列补齐并 reshape 为二维周期网格；多尺度二维卷积分支并行输出后取均值，再按频谱权重聚合。TimesBlock 内部保留输入残差，主模型在每层输出后应用 LayerNorm。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "N/A",
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection(), Model.classification(), Model.forward()",
+      "input_spec": "N/A",
+      "output_spec": "N/A",
+      "weight_source": [],
+      "rationale": "源码不存在独立 decoder，也不存在消费 x_dec 或 x_mark_dec 的自回归解码过程。各任务输出均由编码表示直接进入 postprocessing，因此该固定槽位为明确的 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "d_model 投影至 c_out；分类分支将 L*d_model 展平后映射至 num_class",
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection(), Model.classification(), Model.forward()",
+      "input_spec": "预测：[B, seq_len+pred_len, d_model]；插补或异常检测：[B, L, d_model]；分类：[B, L, d_model] 和 padding 标记 x_mark_enc [B, L, 1]",
+      "output_spec": "预测：[B, pred_len, c_out]；插补：[B, L, c_out]；异常检测：[B, L, c_out]；分类：[B, num_class]",
+      "weight_source": [
+        "预测、插补和异常检测 projection 的可学习 Linear 权重和偏置",
+        "分类 projection 的可学习 Linear 权重和偏置",
+        "反归一化使用 preprocessing 产生的 means 和 stdev，无可学习权重",
+        "GELU、dropout、reshape 和预测区间裁剪为无参数操作"
+      ],
+      "rationale": "统一承载任务特定输出头。预测、插补和异常检测从 d_model 投影到 c_out，并按任务需要执行反归一化；预测最终裁剪最后 pred_len 步。分类分支执行 GELU、dropout、padding 位置清零、序列展平和分类投影。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "preprocessing",
+      "disposition": "implement_new",
+      "target": "preprocessing",
+      "reason": "保留任务相关的可逆尺度归一化，并复用其 means 和 stdev 完成后续输出恢复。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "disposition": "implement_new",
+      "target": "embedding_tokenization",
+      "reason": "将值 token、正弦位置编码、时间特征和预测分支的时间维扩展聚合为一个粗粒度嵌入组件。"
+    },
+    {
+      "name": "encoder",
+      "disposition": "implement_new",
+      "target": "encoder",
+      "reason": "FFT 周期发现、二维周期网格化、多尺度 Inception 卷积、周期加权聚合、残差连接和层间 LayerNorm 共同构成唯一主编码组件。"
+    },
+    {
+      "name": "decoder",
+      "disposition": "reject_glue",
+      "target": "decoder",
+      "reason": "源码没有独立解码器，x_dec 和 x_mark_dec 未被消费；不能将预测头或线性投影伪装为 decoder，故保留显式 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "disposition": "implement_new",
+      "target": "postprocessing",
+      "reason": "预测头、分类头、反归一化、padding 清零、输出展平和预测区间裁剪均属于任务输出处理，合并为单一粗粒度组件。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "x_enc [B, L, N]；插补分支额外接收 mask [B, L, N]",
+      "output_to": "normalized_x [B, L, N]、means [B, 1, N]、stdev [B, 1, N]",
+      "note": "预测、插补和异常检测分别执行对应归一化；分类任务绕过该步骤并直接传递原始 x_enc。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "normalized_x 或分类分支的原始 x_enc；可选 x_mark_enc",
+      "output_to": "tokens [B, L, d_model]；预测分支另产生 expanded_tokens [B, seq_len+pred_len, d_model]",
+      "note": "值嵌入、位置嵌入和时间嵌入在 token 维相加后应用 dropout；预测分支再由 predict_linear 沿时间维扩展。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "tokens 或 expanded_tokens",
+      "output_to": "encoded [B, T_e, d_model]",
+      "note": "依次执行 e_layers 个 TimesBlock。每个块内先由 FFT 产生 top_k 个周期分支；各周期分支并行完成补零、网格 reshape、Inception 卷积和频谱加权聚合，随后与块输入残差相加；主模型再对每个 block 输出执行 LayerNorm。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "N/A",
+      "output_to": "N/A",
+      "note": "显式 no_op；编码结果直接送往 postprocessing，x_dec 和 x_mark_dec 不参与数据流。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "encoded [B, T_e, d_model]；预测和插补分支还需要 preprocessing 保留的 means、stdev；分类分支还需要 x_mark_enc",
+      "output_to": "任务输出：预测 [B, pred_len, c_out]，插补 [B, L, c_out]，异常检测 [B, L, c_out]，分类 [B, num_class]",
+      "note": "预测、插补和异常检测执行 Linear 输出投影并按需反归一化；预测裁剪末尾 pred_len 步。分类执行 GELU、dropout、padding embedding 清零、reshape 和分类 Linear。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "独立 decoder 或自回归解码过程",
+      "reason": "源码没有 decoder 类或解码循环，x_dec 和 x_mark_dec 在所有任务实现中均未被消费。"
+    },
+    {
+      "name": "将预测头记作 decoder",
+      "reason": "预测 projection 位于编码器之后并直接产生任务输出，职责上属于 postprocessing，而不是对编码表示进行解码。"
+    },
+    {
+      "name": "将 FFT 周期发现或 Inception 卷积分支独立为额外槽位",
+      "reason": "固定槽位只允许五个名称；这些机制属于 encoder 内部的主干、并行分支和残差接线，不应强行拆成新的固定槽位。"
+    }
+  ],
+  "summary": "TIMESNET 的固定槽位规划为：preprocessing 执行任务相关归一化并保存尺度统计量；embedding_tokenization 融合值、位置和时间信息，并在预测分支扩展预测区间；encoder 通过 FFT 周期发现、多尺度二维 Inception 卷积、频谱加权聚合、块内残差和层间 LayerNorm 完成主表示学习；decoder 为明确 no_op；postprocessing 统一承担任务输出投影、反归一化、padding 清零、展平和预测区间裁剪。"
+}

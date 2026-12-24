@@ -1,0 +1,46 @@
+{
+  "mechanisms": [
+    {
+      "name": "series_decomposition",
+      "source_location": "zoo/models/dlinear.py: SeriesDecomp.forward",
+      "description": "将输入序列分解为季节分量和趋势分量，趋势通过移动平均提取，季节为残差。",
+      "stage": "preprocessing",
+      "dimension": "B x L x C -> B x L x C (两个分量)",
+      "input_spec": "x: (B, L, C)",
+      "output_spec": "seasonal: (B, L, C), trend: (B, L, C)",
+      "confidence": 1.0
+    },
+    {
+      "name": "linear_trend_projection",
+      "source_location": "zoo/models/dlinear.py: Model.forward (self.linear_trend)",
+      "description": "对趋势分量沿时间维度进行线性映射，从seq_len投影到pred_len。",
+      "stage": "encoder",
+      "dimension": "B x C x L -> B x C x H",
+      "input_spec": "trend permuted: (B, C, L)",
+      "output_spec": "trend_out: (B, C, H)",
+      "confidence": 1.0
+    },
+    {
+      "name": "linear_seasonal_projection",
+      "source_location": "zoo/models/dlinear.py: Model.forward (self.linear_seasonal)",
+      "description": "对季节分量沿时间维度进行线性映射，从seq_len投影到pred_len。",
+      "stage": "encoder",
+      "dimension": "B x C x L -> B x C x H",
+      "input_spec": "seasonal permuted: (B, C, L)",
+      "output_spec": "seasonal_out: (B, C, H)",
+      "confidence": 1.0
+    },
+    {
+      "name": "additive_output_fusion",
+      "source_location": "zoo/models/dlinear.py: Model.forward (out = trend_out + seasonal_out)",
+      "description": "将趋势和季节的线性预测结果逐元素相加，得到最终预测。",
+      "stage": "postprocessing",
+      "dimension": "B x C x H (两个张量) -> B x H x C",
+      "input_spec": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+      "output_spec": "out: (B, H, C)",
+      "confidence": 1.0
+    }
+  ],
+  "forward_walkthrough": "输入x (B, L, C)首先进入SeriesDecomp，通过移动平均提取趋势分量，季节分量为x减趋势。然后趋势和季节分别经permute变为(B, C, L)，各自通过一个线性层(Linear(L, H))映射到(B, C, H)。最后将两个映射结果相加，再permute回(B, H, C)作为输出。",
+  "summary": "DLinear模型采用序列分解预处理，将输入分解为趋势和季节分量，然后分别用两个独立的线性层对每个分量进行时间维度的线性预测，最后相加得到最终输出。没有独立的编码器或解码器结构，线性映射层即为主编码主干，后处理仅为简单的加法融合和维度重排。"
+}

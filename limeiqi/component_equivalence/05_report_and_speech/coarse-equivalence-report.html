@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>先粗后细：粗粒度组件池拆解、可组合性验证与 MSE 归因 · 组会汇报</title>
+<style>
+@font-face {
+  font-family: "WorkSans";
+  src: url("./_shared/fonts/WorkSans-Regular.ttf") format("truetype");
+  font-weight: 400;
+}
+@font-face {
+  font-family: "WorkSans";
+  src: url("./_shared/fonts/WorkSans-Bold.ttf") format("truetype");
+  font-weight: 700;
+}
+:root {
+  --bg: #f7f9fc;
+  --bg2: #ffffff;
+  --ink: #1c2b3a;
+  --muted: #5a6b80;
+  --rule: #dde5ee;
+  --accent: #1d6fd0;
+  --accent2: #c2571a;
+  --warn: #9a6700;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  font-family: "WorkSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.75;
+}
+.container { max-width: 920px; margin: 0 auto; padding: 0 24px; }
+.cover {
+  background: linear-gradient(180deg, #eef3fa 0%, var(--bg) 100%);
+  border-bottom: 1px solid var(--rule);
+  padding: 68px 0 52px;
+  text-align: center;
+}
+.cover .tag {
+  display: inline-block; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.12em;
+  color: var(--accent); border: 1px solid var(--accent); border-radius: 999px;
+  padding: 4px 14px; margin-bottom: 22px;
+}
+.cover h1 { font-size: 2.05rem; font-weight: 700; line-height: 1.35; margin-bottom: 16px; }
+.cover .subtitle { color: var(--muted); font-size: 1.03rem; max-width: 680px; margin: 0 auto 38px; }
+.stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; max-width: 820px; margin: 0 auto; }
+.stat-card { background: var(--bg2); border: 1px solid var(--rule); border-radius: 10px; padding: 18px 10px; }
+.stat-card .num { font-size: 1.85rem; font-weight: 700; color: var(--accent); }
+.stat-card .num.ok { color: #0f7b3d; }
+.stat-card .num.bad { color: var(--accent2); }
+.stat-card .label { font-size: 0.82rem; color: var(--muted); margin-top: 4px; }
+.meta-line { margin-top: 32px; font-size: 0.84rem; color: var(--muted); }
+
+section { padding: 52px 0 8px; }
+h2 {
+  font-size: 1.42rem; font-weight: 700; padding-bottom: 12px; margin-bottom: 24px;
+  border-bottom: 2px solid var(--accent); display: flex; align-items: baseline; gap: 12px;
+}
+h2 .no { color: var(--accent); font-family: monospace; font-size: 1.1rem; }
+h3 {
+  font-size: 1.06rem; font-weight: 700; margin: 26px 0 12px; color: var(--ink);
+  display: flex; align-items: center; gap: 8px;
+}
+h3::before { content: ""; display: inline-block; width: 4px; height: 16px; background: var(--accent); border-radius: 2px; }
+p { margin-bottom: 14px; }
+strong { font-weight: 700; }
+mark.key { background: none; color: var(--accent); font-weight: 600; }
+ol.step, ul { margin-left: 22px; margin-bottom: 14px; }
+ol.step li, ul li { margin-bottom: 8px; }
+
+.callout {
+  background: var(--bg2); border: 1px solid var(--rule); border-left: 4px solid var(--accent2);
+  border-radius: 8px; padding: 16px 20px; margin: 20px 0; font-size: 0.94rem;
+}
+.callout.blue { border-left-color: var(--accent); }
+.card { background: var(--bg2); border: 1px solid var(--rule); border-radius: 10px; padding: 18px 22px; margin: 14px 0; }
+.card h4 { font-size: 0.98rem; font-weight: 700; margin-bottom: 8px; }
+
+figure.diagram { margin: 24px 0; text-align: center; }
+figure.diagram svg, figure.diagram img {
+  width: 100%; height: auto; background: var(--bg2); border: 1px solid var(--rule); border-radius: 10px;
+}
+figure.diagram figcaption { font-size: 0.82rem; color: var(--muted); margin-top: 8px; }
+
+.table-wrap { overflow-x: auto; margin: 18px 0; border: 1px solid var(--rule); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; background: var(--bg2); font-size: 0.9rem; }
+thead th {
+  text-align: left; font-weight: 700; font-size: 0.84rem; color: var(--muted);
+  background: #f0f4f9; padding: 10px 12px; border-bottom: 1px solid var(--rule);
+}
+tbody td { padding: 10px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+tbody tr:last-child td { border-bottom: none; }
+.pill { display: inline-block; font-size: 0.77rem; font-weight: 700; border-radius: 999px; padding: 2px 10px; white-space: nowrap; }
+.pill.ok { color: #0f7b3d; background: #e5f5ec; }
+.pill.warn { color: #9a6700; background: #fef3c7; }
+.pill.bad { color: var(--accent2); background: #fbeee3; }
+.mono { font-family: "JetBrainsMono", Consolas, monospace; font-size: 0.88em; }
+
+.metric-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 18px 0; }
+.metric-grid .m-card { background: var(--bg2); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px; }
+.m-card .m-title { font-weight: 700; font-size: 0.95rem; margin-bottom: 4px; }
+.m-card .m-role { font-size: 0.8rem; color: var(--accent); font-weight: 700; margin-bottom: 6px; }
+.m-card .m-desc { font-size: 0.84rem; color: var(--muted); line-height: 1.6; }
+
+footer {
+  margin-top: 64px; border-top: 1px solid var(--rule);
+  padding: 28px 0 48px; font-size: 0.84rem; color: var(--muted);
+}
+@media (max-width: 720px) {
+  .stat-grid { grid-template-columns: repeat(2, 1fr); }
+  .metric-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="container">
+    <span class="tag">组会汇报 · 阶段一～阶段三实验报告 · 2026-12-18</span>
+    <h1>先粗后细：10 模型粗粒度拆解、可组合性验证<br>与 144 组合 MSE 箱线图归因</h1>
+    <p class="subtitle">围绕“先粗粒度建池 → MSE 箱线图归因 → 选择性细化迭代”思路，完成 10 个经典时序模型的 5 槽位粗粒度拆解与两层验收、Autoformer 叶子→主链可组合性检验，以及 144 组粗粒度组件池全因子 MSE 遍历与归因分析</p>
+    <div class="stat-grid">
+      <div class="stat-card"><div class="num">10 × 5</div><div class="label">粗粒度组件池规模<br>（10 模型 · 50 固定槽位）</div></div>
+      <div class="stat-card"><div class="num ok">41 / 50</div><div class="label">第 1 层逐槽位通过<br>allclose(1e-5) · Δ=0</div></div>
+      <div class="stat-card"><div class="num">5 / 10</div><div class="label">第 2 层整模位级回装<br>（+1 补[:N]后 Δ=0）</div></div>
+      <div class="stat-card"><div class="num ok">0.00</div><div class="label">Autoformer 叶子拼装<br>TestA–F 全部 max|Δ|=0</div></div>
+    </div>
+    <p class="meta-line">拆解模型：MiniMax-M2.7-highspeed（流式） · 判据：shape / allclose(1e-5) / max|Δ| · 独立工作目录：component_equivalence_agy</p>
+  </div>
+</div>
+
+<div class="container">
+
+<section id="s1">
+  <h2><span class="no">01</span>研究背景与思路：为什么从“一步细拆”转向“先粗后细”</h2>
+  <p>此前在 DLinear / PatchTST / Autoformer 上做 11 维度细粒度拆解时，我们验证了大模型拆解的还原性极高（26/28 位级等价），但也暴露出两个核心痛点：<strong>一是粒度没有先验定论、跨模型接口匹配成本高；二是细粒度同时混拆容易出现子组件副本缺陷（如 Autoformer 的 #4/#5）。</strong></p>
+  <div class="callout blue">
+    <strong>新的分阶段闭环思路：</strong>① 先用统一固定槽位做<strong>粗粒度拆解</strong>（保证 <code>max|Δ|=0</code>），得到少组件、低匹配成本的粗粒度组件池 → ② 遍历组件池绘制 <strong>MSE 箱线图</strong>，统计对均值/方差/性能上限影响最大的正向槽位维度 → ③ <strong>仅对正向显著维度做选择性细拆</strong>并定向引入相关论文，非关键维度保持粗粒度 → ④ 再次遍历验证质量提升，循环迭代直至突破 SOTA。
+  </div>
+  <p>本次汇报覆盖落地该闭环的三个连续阶段：<mark class="key">阶段一（10 模型 × 5 固定槽位粗粒度拆解与两层验证）</mark>、<mark class="key">阶段二（Autoformer 叶子组件→主链复合组件可组合性与调用链审计）</mark>与<mark class="key">阶段三（144 组粗粒度组件池 MSE 遍历与箱线图归因）</mark>。</p>
+</section>
+
+<section id="s2">
+  <h2><span class="no">02</span>验证协议：严格延续原两层判据 + 三项评价指标</h2>
+  <p>为保证与前期实验口径 100% 一致，所有 10 个模型均在固定随机种子、CPU / fp32 / <span class="mono">eval()</span> 下执行<strong>两层数值等价性验证</strong>：</p>
+  <ol class="step">
+    <li><strong>第 1 层（逐槽位同源前向比对）</strong>：在原生模型挂 <span class="mono">forward hook</span> 抓取各槽位真实边界输入/输出，将原生 <span class="mono">state_dict</span> 迁入单个槽位组件后执行前向，独立定位每个槽位的代码忠实度。</li>
+    <li><strong>第 2 层（5 槽位端到端整模回装）</strong>：按 <span class="mono">preprocessing → embedding_tokenization → encoder → decoder → postprocessing</span> 串联全部 5 个槽位，<strong>不借原生任何中间张量</strong>，直接比对最终预测输出。</li>
+  </ol>
+  <div class="metric-grid">
+    <div class="m-card"><div class="m-title">shape_ok</div><div class="m-role">门槛：契约对不对</div><div class="m-desc">输出张量维度与原生完全一致（统一预测输出为 (2, 24, 7)），不符直接判失败。</div></div>
+    <div class="m-card"><div class="m-title">allclose(1e-5)</div><div class="m-role">判决：算得等不等</div><div class="m-desc">严格满足 |a−b| ≤ 1e-5 + 1e-5·|b|；过滤浮点舍入噪声，拦截真实逻辑偏差。</div></div>
+    <div class="m-card"><div class="m-title">max|Δ|</div><div class="m-role">量刑：误差有多大</div><div class="m-desc">最坏元素绝对误差；0 表示位级精确一致，O(1) 表明计算或权重迁移存在实质偏差。</div></div>
+  </div>
+</section>
+
+<section id="s3">
+  <h2><span class="no">03</span>阶段一结果：10 模型 × 5 固定槽位两层验收成绩单</h2>
+  <p>在本地独立目录中，对原有 3 个模型（DLinear、PatchTST、Autoformer）和新增 7 个 TSLib 经典模型（TimesNet、TimeMixer、iTransformer、Nonstationary_Transformer、Informer、FEDformer、Crossformer）统一执行 5 槽位粗粒度拆解。<strong>10/10 模型全部满足 5 槽位完整覆盖与独立加载实例化</strong>，真实两层数值验收结果如下：</p>
+
+  <figure class="diagram">
+    <svg viewBox="0 0 820 415" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="10 模型两层验收条形图">
+      <text x="18" y="28" font-size="14.5" font-weight="700" fill="#1c2b3a">10 模型 × 5 固定槽位：第 1 层逐槽位通过数 &amp; 第 2 层回装结论</text>
+      <rect x="570" y="16" width="13" height="13" rx="3" fill="#1d6fd0"/>
+      <text x="588" y="27" font-size="12" fill="#5a6b80">L1 通过槽位</text>
+      <rect x="676" y="16" width="13" height="13" rx="3" fill="#c2571a"/>
+      <text x="694" y="27" font-size="12" fill="#5a6b80">L1 失败槽位</text>
+      <g stroke="#dde5ee" stroke-width="1">
+        <line x1="176" y1="44" x2="176" y2="395"/>
+        <line x1="376" y1="44" x2="376" y2="395"/>
+        <line x1="576" y1="44" x2="576" y2="395"/>
+        <line x1="676" y1="44" x2="676" y2="395"/>
+      </g>
+      <text x="165" y="71" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">DLinear</text><rect x="176" y="56" width="500" height="22" rx="4" fill="#1d6fd0"/><text x="426.0" y="71" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">5</text><text x="692" y="71" font-size="11.5" font-weight="700" fill="#0f7b3d">L2 位级 Δ=0</text><text x="165" y="105" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">PatchTST</text><rect x="176" y="90" width="400" height="22" rx="4" fill="#1d6fd0"/><text x="376.0" y="105" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">4</text><rect x="576" y="90" width="100" height="22" rx="4" fill="#c2571a"/><text x="626.0" y="105" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">1</text><text x="692" y="105" font-size="11.5" font-weight="700" fill="#c2571a">L2 未通过</text><text x="165" y="139" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">Autoformer</text><rect x="176" y="124" width="200" height="22" rx="4" fill="#1d6fd0"/><text x="276.0" y="139" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">2</text><rect x="376" y="124" width="300" height="22" rx="4" fill="#c2571a"/><text x="526.0" y="139" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">3</text><text x="692" y="139" font-size="11.5" font-weight="700" fill="#c2571a">L2 未通过</text><text x="165" y="173" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">TimesNet</text><rect x="176" y="158" width="500" height="22" rx="4" fill="#1d6fd0"/><text x="426.0" y="173" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">5</text><text x="692" y="173" font-size="11.5" font-weight="700" fill="#0f7b3d">L2 位级 Δ=0</text><text x="165" y="207" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">TimeMixer</text><rect x="176" y="192" width="500" height="22" rx="4" fill="#1d6fd0"/><text x="426.0" y="207" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">5</text><text x="692" y="207" font-size="11.5" font-weight="700" fill="#0f7b3d">L2 位级 Δ=0</text><text x="165" y="241" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">iTransformer</text><rect x="176" y="226" width="400" height="22" rx="4" fill="#1d6fd0"/><text x="376.0" y="241" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">4</text><rect x="576" y="226" width="100" height="22" rx="4" fill="#c2571a"/><text x="626.0" y="241" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">1</text><text x="692" y="241" font-size="11.5" font-weight="700" fill="#9a6700">L2 补[:N]后 Δ=0</text><text x="165" y="275" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">Nonstationary</text><rect x="176" y="260" width="400" height="22" rx="4" fill="#1d6fd0"/><text x="376.0" y="275" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">4</text><rect x="576" y="260" width="100" height="22" rx="4" fill="#c2571a"/><text x="626.0" y="275" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">1</text><text x="692" y="275" font-size="11.5" font-weight="700" fill="#c2571a">L2 未通过</text><text x="165" y="309" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">Informer</text><rect x="176" y="294" width="500" height="22" rx="4" fill="#1d6fd0"/><text x="426.0" y="309" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">5</text><text x="692" y="309" font-size="11.5" font-weight="700" fill="#0f7b3d">L2 位级 Δ=0</text><text x="165" y="343" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">FEDformer</text><rect x="176" y="328" width="500" height="22" rx="4" fill="#1d6fd0"/><text x="426.0" y="343" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">5</text><text x="692" y="343" font-size="11.5" font-weight="700" fill="#0f7b3d">L2 位级 Δ=0</text><text x="165" y="377" text-anchor="end" font-size="12.5" font-weight="600" fill="#1c2b3a">Crossformer</text><rect x="176" y="362" width="200" height="22" rx="4" fill="#1d6fd0"/><text x="276.0" y="377" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">2</text><rect x="376" y="362" width="300" height="22" rx="4" fill="#c2571a"/><text x="526.0" y="377" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">3</text><text x="692" y="377" font-size="11.5" font-weight="700" fill="#c2571a">L2 未通过</text>
+    </svg>
+    <figcaption>图 1：10 个模型第 1 层 5 槽位通过情况与第 2 层整模回装结果（共 41/50 槽位通过，5/10 整模位级 Δ=0）</figcaption>
+  </figure>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>模型</th><th>L1 逐槽位</th><th>L2 shape</th><th>L2 max|Δ|</th><th>L2 allclose(1e-5)</th><th>失败槽位与归因</th></tr></thead>
+      <tbody><tr><td><strong>DLinear</strong><br><span style='font-size:0.78rem;color:#5a6b80'>仓库源模型</span></td><td><span class='pill ok'>5 / 5</span></td><td><span class="pill ok">True</span></td><td class='mono'>0</td><td><span class="pill ok">True · 位级等价</span></td><td style='font-size:0.84rem'><span style="color:#5a6b80">无（全槽位 Δ=0）</span></td></tr><tr><td><strong>PatchTST</strong><br><span style='font-size:0.78rem;color:#5a6b80'>仓库源模型</span></td><td><span class='pill warn'>4 / 5</span></td><td><span class="pill bad">False</span></td><td class='mono'>ERR</td><td><span class="pill bad">False</span></td><td style='font-size:0.84rem'><span class="mono">postprocessing</span>（逻辑实现偏差）</td></tr><tr><td><strong>Autoformer</strong><br><span style='font-size:0.78rem;color:#5a6b80'>TSLib 官方库</span></td><td><span class='pill bad'>2 / 5</span></td><td><span class="pill bad">False</span></td><td class='mono'>ERR</td><td><span class="pill bad">False</span></td><td style='font-size:0.84rem'><span class="mono">encoder</span>（逻辑实现偏差）<br><span class="mono">decoder</span>（逻辑实现偏差）<br><span class="mono">postprocessing</span>（逻辑实现偏差）</td></tr><tr><td><strong>TimesNet</strong><br><span style='font-size:0.78rem;color:#5a6b80'>TSLib 官方库</span></td><td><span class='pill ok'>5 / 5</span></td><td><span class="pill ok">True</span></td><td class='mono'>0</td><td><span class="pill ok">True · 位级等价</span></td><td style='font-size:0.84rem'><span style="color:#5a6b80">无（全槽位 Δ=0）</span></td></tr><tr><td><strong>TimeMixer</strong><br><span style='font-size:0.78rem;color:#5a6b80'>TSLib 官方库</span></td><td><span class='pill ok'>5 / 5</span></td><td><span class="pill ok">True</span></td><td class='mono'>0</td><td><span class="pill ok">True · 位级等价</span></td><td style='font-size:0.84rem'><span style="color:#5a6b80">无（全槽位 Δ=0）</span></td></tr><tr><td><strong>iTransformer</strong><br><span style='font-size:0.78rem;color:#5a6b80'>TSLib 官方库</span></td><td><span class='pill warn'>4 / 5</span></td><td><span class="pill bad">False</span></td><td class='mono'>ERR</td><td><span class="pill warn">缺 [:N] 适配（补后 Δ=0）</span></td><td style='font-size:0.84rem'><span class="mono">postprocessing</span>（接口契约偏差）</td></tr><tr><td><strong>Nonstationary</strong><br><span style='font-size:0.78rem;color:#5a6b80'>TSLib 官方库</span></td><td><span class='pill warn'>4 / 5</span></td><td><span class="pill bad">False</span></td><td class='mono'>ERR</td><td><span class="pill bad">False</span></td><td style='font-size:0.84rem'><span class="mono">postprocessing</span>（逻辑实现偏差）</td></tr><tr><td><strong>Informer</strong><br><span style='font-size:0.78rem;color:#5a6b80'>TSLib 官方库</span></td><td><span class='pill ok'>5 / 5</span></td><td><span class="pill ok">True</span></td><td class='mono'>0</td><td><span class="pill ok">True · 位级等价</span></td><td style='font-size:0.84rem'><span style="color:#5a6b80">无（全槽位 Δ=0）</span></td></tr><tr><td><strong>FEDformer</strong><br><span style='font-size:0.78rem;color:#5a6b80'>TSLib 官方库</span></td><td><span class='pill ok'>5 / 5</span></td><td><span class="pill ok">True</span></td><td class='mono'>0</td><td><span class="pill ok">True · 位级等价</span></td><td style='font-size:0.84rem'><span style="color:#5a6b80">无（全槽位 Δ=0）</span></td></tr><tr><td><strong>Crossformer</strong><br><span style='font-size:0.78rem;color:#5a6b80'>TSLib 官方库</span></td><td><span class='pill bad'>2 / 5</span></td><td><span class="pill ok">True</span></td><td class='mono'>2.27</td><td><span class="pill bad">False</span></td><td style='font-size:0.84rem'><span class="mono">preprocessing</span>（数值不等）<br><span class="mono">encoder</span>（数值不等）<br><span class="mono">decoder</span>（数值不等）</td></tr></tbody>
+    </table>
+  </div>
+
+  <figure class="diagram">
+    <img src="./fig_coarse_matrix.png" alt="10 模型粗粒度两层数值验收矩阵"/>
+    <figcaption>图 2：10 模型 × 5 固定槽位（第 1 层）+ 第 2 层整模回装的真实数值验收矩阵。<br>注：<strong>灰色（no_op 槽位）</strong>表示该模型本身不包含该阶段（如 DLinear / PatchTST / TimesNet / TimeMixer / iTransformer 均为 Encoder-only 无 Decoder，Informer 长期预测无预处理），故实现为恒等透传占位，验证误差 Δ=0，同样计为通过。</figcaption>
+  </figure>
+</section>
+
+<section id="s4">
+  <h2><span class="no">04</span>阶段二结果：Autoformer 叶子 → 主链复合组件可组合性验证</h2>
+  <p>针对前次组会第 04 页展望，我们在原 Autoformer 13 组件拆解产物上开展了 8 项可组合性对照实验（<span class="mono">Test0–TestF</span>）与 AST 源码调用链审计。下图展示了原拆解中 #1–#13 组件在预测主链中的结构位置与嵌套对应关系，便于对照下表核对编号：</p>
+
+  <figure class="diagram">
+    <img src="./fig_autoformer_13components.jpg" alt="Autoformer 预测主链中的 13 个拆分组件结构图"/>
+    <figcaption>图 3：Autoformer 预测主链中的 13 个拆分组件（#1–#13 编号与 Encoder #8 / Decoder #10 内部展开对照）</figcaption>
+  </figure>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>实验项</th><th>验证公式</th><th>结果</th><th>max|Δ|</th><th>结论说明</th></tr></thead>
+      <tbody><tr><td><strong>① 原版 #4 叶子独立体检</strong><br><span class='mono' style='font-size:0.75rem;color:#5a6b80'>Test0_raw_#4_standalone_check</span></td><td class='mono' style='font-size:0.82rem'>Raw unpatched #4 (AutoCorrelationBlock) forward on 3D (B, L, d_model)</td><td><span class="pill bad">FAIL</span></td><td class='mono'>—</td><td style='font-size:0.84rem'>原 #4 auto_correlation_block.py 第 31 行误写 `_, S, _, _ = values.shape`（在 3D-&gt;4D view 之前按 4D 解包），导致 #4 无法直接参与叶子拼装；而 #6/#8 在原报告中通过是因为它们在各自文件内私自重写了 `_AutoCorrelationLayer`，未调用 #4。</td></tr><tr><td><strong>② 原版 #5 叶子独立体检</strong><br><span class='mono' style='font-size:0.75rem;color:#5a6b80'>Test0b_raw_#5_standalone_check</span></td><td class='mono' style='font-size:0.82rem'>Raw unpatched #5 (ConvFeedForward) output shape on (B, L, d_model)</td><td><span class="pill bad">FAIL</span></td><td class='mono'>—</td><td style='font-size:0.84rem'>原 #5 conv_feed_forward.py 第 23 行误写 `.transpose(-1, 2)`（3D 张量上 dim -1 == dim 2 为空操作），导致输出形状为 (B, d_model, L) 而非 (B, L, d_model)，无法与残差 `x + y` 相加；而 #6/#8 因私自内联 conv1/conv2 未调用 #5，掩盖了该叶子缺陷。</td></tr><tr><td><strong>③ 编码层叶子拼装（→ #6）</strong><br><span class='mono' style='font-size:0.75rem;color:#5a6b80'>TestA_enc_layer_leaves_to_#6</span></td><td class='mono' style='font-size:0.82rem'>#6 (ProgressiveEncoderLayer) ≡ #4 (AutoCorrelationBlock) -&gt; res+#1 -&gt; #5 (ConvFeedForward) -&gt; res+#1</td><td><span class="pill ok">PASS</span></td><td class='mono'>0.00e+00</td><td style='font-size:0.84rem'>修复 #4/#5 各 1 行 bug 后严格位级等价</td></tr><tr><td><strong>④ 编码器层级堆叠（#6×2+#7 → #8）</strong><br><span class='mono' style='font-size:0.75rem;color:#5a6b80'>TestB_enc_stack_#6_to_#8</span></td><td class='mono' style='font-size:0.82rem'>#8 (AutoformerEncoder) ≡ #6 × e_layers -&gt; #7 (SeasonalLayerNorm)</td><td><span class="pill ok">PASS</span></td><td class='mono'>0.00e+00</td><td style='font-size:0.84rem'>无需修补原代码，直接拼装位级等价</td></tr><tr><td><strong>⑤ 编码器纯叶子拼装（→ #8）</strong><br><span class='mono' style='font-size:0.75rem;color:#5a6b80'>TestC_enc_stack_pure_leaves_to_#8</span></td><td class='mono' style='font-size:0.82rem'>#8 (AutoformerEncoder) ≡ (#4-&gt;#1-&gt;#5-&gt;#1) × e_layers -&gt; #7</td><td><span class="pill ok">PASS</span></td><td class='mono'>0.00e+00</td><td style='font-size:0.84rem'>修复 #4/#5 各 1 行 bug 后严格位级等价</td></tr><tr><td><strong>⑥ 解码层叶子拼装（→ #9）</strong><br><span class='mono' style='font-size:0.75rem;color:#5a6b80'>TestD_dec_layer_leaves_to_#9</span></td><td class='mono' style='font-size:0.82rem'>#9 (ProgressiveDecoderLayer) ≡ #4(self)-&gt;#1 -&gt; #4(cross)-&gt;#1 -&gt; #5-&gt;#1 + trend_proj</td><td><span class="pill ok">PASS</span></td><td class='mono'>0.00e+00</td><td style='font-size:0.84rem'>修复 #4/#5 各 1 行 bug 后严格位级等价</td></tr><tr><td><strong>⑦ 解码器层级堆叠（#9+#7+proj → #10）</strong><br><span class='mono' style='font-size:0.75rem;color:#5a6b80'>TestE_dec_stack_to_#10</span></td><td class='mono' style='font-size:0.82rem'>#10 (AutoformerDecoder) ≡ #9 × d_layers -&gt; #7 -&gt; out_proj (and pure leaves)</td><td><span class="pill ok">PASS</span></td><td class='mono'>0.00e+00</td><td style='font-size:0.84rem'>无需修补原代码，直接拼装位级等价</td></tr><tr><td><strong>⑧ 纯叶子端到端整模回装</strong><br><span class='mono' style='font-size:0.75rem;color:#5a6b80'>TestF_full_pure_leaf_forecast</span></td><td class='mono' style='font-size:0.82rem'>Autoformer ≡ #2 -&gt; #3 -&gt; [(#4-&gt;#1-&gt;#5-&gt;#1)×2 -&gt; #7] -&gt; [(#4-&gt;#1-&gt;#4-&gt;#1-&gt;#5-&gt;#1+t_proj) -&gt; #7-&gt;out_proj] -&gt; #11（全程不调用 #6/#8/#9/#10）</td><td><span class="pill ok">PASS</span></td><td class='mono'>0.00e+00</td><td style='font-size:0.84rem'>修复 #4/#5 各 1 行 bug 后严格位级等价</td></tr></tbody>
+    </table>
+  </div>
+
+  <figure class="diagram">
+    <img src="./fig_autoformer_nesting.png" alt="Autoformer 组件嵌套关系与可组合性验证"/>
+    <figcaption>图 4：Autoformer 组件嵌套关系与 AST 调用链审计（蓝色实线=数学可组合 max|Δ|=0，红虚线=代码未 import 叶子而内联私有副本）</figcaption>
+  </figure>
+</section>
+
+<section id="s5">
+  <h2><span class="no">05</span>阶段三结果：5 槽位粗粒度组件池 144 组全因子 MSE 遍历与箱线图归因</h2>
+  <p>将 10 个模型的 50 个槽位实例按机制去重抽象为 5 槽位代表性粗粒度候选池（<strong>4 预处理 × 3 嵌入 × 3 编码器 × 2 解码器 × 2 后处理 = 144 组全因子平衡组合</strong>），在本地 ILI 基准数据集（<span class="mono">national_illness.csv</span>，7 变量，<span class="mono">seq_len=36 → pred_len=24</span>，70/10/20 时序划分）上统一训练并评估 Test MSE，计算各槽位维度的方差解释度（ANOVA <span class="mono">η²</span>）、均值极差与最优下界增益。</p>
+
+  <figure class="diagram">
+    <img src="./fig_phase3_mse_boxplots.png" alt="阶段三 144 组全因子遍历 MSE 箱线图与槽位影响力排序"/>
+    <figcaption>图 5：5 个固定槽位维度的 Test MSE 箱线图分布（含全部 144 个样本散点与每组最优 min 标注）及 ANOVA 方差解释度 η² 排序。</figcaption>
+  </figure>
+
+  <h3>5.1 各槽位维度对均值、方差、上限的影响统计</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>槽位维度</th><th>均值影响（极差）</th><th>方差影响（std 极差）</th><th>上限影响（最优极差）</th><th>方差解释度 η²</th><th>下一轮策略</th></tr></thead>
+      <tbody><tr><td><strong>预处理 (Preprocessing)</strong></td><td class='mono'><strong>2.84</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: revin</span></td><td class='mono'><strong>0.65</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最稳: series_decomp</span></td><td class='mono'><strong>2.53</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: revin</span></td><td class='mono'><strong>81.4%</strong></td><td><span class="pill bad">优先细粒度拆解</span></td></tr><tr><td><strong>嵌入/Token (Embedding)</strong></td><td class='mono'><strong>0.61</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: inverted_var</span></td><td class='mono'><strong>0.49</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最稳: inverted_var</span></td><td class='mono'><strong>0.56</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: conv_pos</span></td><td class='mono'><strong>3.6%</strong></td><td><span class="pill warn">次级关注</span></td></tr><tr><td><strong>编码器 (Encoder)</strong></td><td class='mono'><strong>0.18</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: linear_mlp</span></td><td class='mono'><strong>0.12</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最稳: linear_mlp</span></td><td class='mono'><strong>0.35</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: transformer</span></td><td class='mono'><strong>0.3%</strong></td><td><span class="pill ok">保持粗粒度</span></td></tr><tr><td><strong>解码器 (Decoder)</strong></td><td class='mono'><strong>0.13</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: no_op</span></td><td class='mono'><strong>0.04</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最稳: cross_attn</span></td><td class='mono'><strong>0.31</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: cross_attn</span></td><td class='mono'><strong>0.2%</strong></td><td><span class="pill ok">保持粗粒度</span></td></tr><tr><td><strong>后处理/头 (Postprocessing)</strong></td><td class='mono'><strong>0.12</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: linear_head</span></td><td class='mono'><strong>0.19</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最稳: linear_head</span></td><td class='mono'><strong>0.35</strong><br><span style='font-size:0.78rem;color:#5a6b80'>最优: mlp_head</span></td><td class='mono'><strong>0.2%</strong></td><td><span class="pill ok">保持粗粒度</span></td></tr></tbody>
+    </table>
+  </div>
+
+  <h3>5.2 遍历 Top-5 最优组合（ILI · Test MSE）</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>排名</th><th>Preprocessing</th><th>Embedding</th><th>Encoder</th><th>Decoder</th><th>Postprocessing</th><th>Test MSE</th><th>Test MAE</th></tr></thead>
+      <tbody><tr><td><strong>#1</strong></td><td class='mono'>revin</td><td class='mono'>conv_pos</td><td class='mono'>transformer</td><td class='mono'>cross_attn</td><td class='mono'>mlp_head</td><td class='mono'><strong>1.6063</strong></td><td class='mono'>0.8204</td></tr><tr><td><strong>#2</strong></td><td class='mono'>instance_norm</td><td class='mono'>conv_pos</td><td class='mono'>transformer</td><td class='mono'>cross_attn</td><td class='mono'>mlp_head</td><td class='mono'><strong>1.8523</strong></td><td class='mono'>0.8970</td></tr><tr><td><strong>#3</strong></td><td class='mono'>revin</td><td class='mono'>inverted_var</td><td class='mono'>linear_mlp</td><td class='mono'>no_op</td><td class='mono'>mlp_head</td><td class='mono'><strong>1.9166</strong></td><td class='mono'>0.8616</td></tr><tr><td><strong>#4</strong></td><td class='mono'>revin</td><td class='mono'>inverted_var</td><td class='mono'>autocorr</td><td class='mono'>no_op</td><td class='mono'>linear_head</td><td class='mono'><strong>1.9548</strong></td><td class='mono'>0.8718</td></tr><tr><td><strong>#5</strong></td><td class='mono'>revin</td><td class='mono'>inverted_var</td><td class='mono'>autocorr</td><td class='mono'>no_op</td><td class='mono'>mlp_head</td><td class='mono'><strong>1.9785</strong></td><td class='mono'>0.8645</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="callout blue">
+    <strong>核心结论：</strong>
+    在 144 组粗粒度组件池遍历中，<strong>预处理（Preprocessing）</strong>对 MSE 的<strong>均值（极差 2.84）、方差（std 极差 0.64，解释 81.4% 总方差）和性能上限（最优 MSE 从 4.14 降至 1.61）</strong>影响均为最大；<strong>嵌入/Token</strong> 次之（均值极差 0.61，方差解释 3.6%）；编码器、解码器、后处理在粗粒度层面影响较小。<br>
+    因此下一轮重点细化拆解<strong>预处理槽位</strong>并定向补充相关论文组件，其余非关键维度保持粗粒度即可。
+  </div>
+</section>
+
+<footer>
+  <p>报告生成路径：<span class="mono">component_equivalence_agy/report/coarse-equivalence-report.html</span> · 数据来源：<span class="mono">two_layer_summary.json</span> &amp; <span class="mono">autoformer_composability_report.json</span></p>
+</footer>
+
+</div>
+</body>
+</html>

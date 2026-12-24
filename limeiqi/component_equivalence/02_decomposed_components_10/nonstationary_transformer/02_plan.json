@@ -1,0 +1,179 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "批次维、时间维、变量维，以及辅助注意力参数的时间位置维",
+      "source_location": "Nonstationary_Transformer.py: Projector.forward, Model.forecast, Model.imputation, Model.anomaly_detection, Model.classification",
+      "input_spec": "x_enc: [B, S, E]；x_dec: [B, L_dec, E]；imputation 可选 mask: [B, S]。Projector 内部接收 x_raw: [B, S, E] 和统计量 stats: [B, 1, E]。",
+      "output_spec": "tau: [B, 1]，经 clamp(max=80) 和 exp 后为正数；delta: [B, S]；forecast 的 x_dec_new: [B, label_len + pred_len, E]，由最后 label_len 个归一化历史值与 pred_len 个零拼接得到；forecast、imputation、anomaly_detection 还输出归一化 x_enc、mean_enc: [B, 1, E]、std_enc: [B, 1, E]，classification 的编码输入 x_enc 保持原值。",
+      "weight_source": [
+        "tau_learner.series_conv: 圆形 Conv1d 可学习权重",
+        "tau_learner.backbone: Linear/ReLU 可学习权重",
+        "delta_learner.series_conv: 圆形 Conv1d 可学习权重",
+        "delta_learner.backbone: Linear/ReLU 可学习权重",
+        "均值、方差、归一化、裁剪、拼接和 tau 的 exp/clamp 不使用可训练权重"
+      ],
+      "rationale": "该槽位统一承载任务相关的数据准备、实例统计量计算以及 DSAttention 所需的 tau/delta 估计。预测、异常检测和分类使用全序列均值与标准差；插补使用掩码内观测统计量；分类只从原始序列和统计量估计 tau/delta，不对编码器输入归一化。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "输入变量维、时间维、时间特征维和模型维",
+      "source_location": "Embed.py: TokenEmbedding, PositionalEmbedding, TemporalEmbedding, TimeFeatureEmbedding, DataEmbedding；Nonstationary_Transformer.py: Model.__init__, Model.forecast, Model.imputation, Model.anomaly_detection, Model.classification",
+      "input_spec": "编码输入 x_enc: [B, S, E]；可选 x_mark_enc: [B, S, M_mark]；预测解码输入 x_dec_new: [B, label_len + pred_len, E]；可选 x_mark_dec: [B, label_len + pred_len, M_mark]。",
+      "output_spec": "编码 token: [B, S, d_model]；预测解码 token: [B, label_len + pred_len, d_model]。",
+      "weight_source": [
+        "TokenEmbedding.tokenConv: 核大小为 3、circular padding 的 Conv1d 可学习权重",
+        "TemporalEmbedding 的 nn.Embedding 权重，或 FixedEmbedding 的固定正弦参数",
+        "TimeFeatureEmbedding.embed: Linear 可学习权重",
+        "PositionalEmbedding.pe: 注册为 buffer 的固定正弦位置编码，无训练权重",
+        "DataEmbedding.dropout: 无可训练参数"
+      ],
+      "rationale": "把数值序列、时间位置和可选时间标记转换为统一 d_model 表示。数值、位置和时间特征是并行分支，求和后统一施加 dropout；预测任务使用相互独立的编码器和解码器 DataEmbedding，其他任务没有解码器嵌入分支。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "批次维、序列维、多头维和模型维",
+      "source_location": "Transformer_EncDec.py: EncoderLayer, Encoder；SelfAttention_Family.py: AttentionLayer, DSAttention；Nonstationary_Transformer.py: Model.__init__ 和各任务前向路径",
+      "input_spec": "编码 token: [B, S, d_model]；tau: [B, 1]；delta: [B, S]；attn_mask=None。",
+      "output_spec": "enc_out: [B, S, d_model]；attns 为每个 EncoderLayer 返回的列表，当前 output_attention=False，因此列表元素均为 None。",
+      "weight_source": [
+        "每个 AttentionLayer 的 query_projection、key_projection、value_projection: Linear 可学习权重和偏置",
+        "每个 AttentionLayer 的 out_projection: Linear 可学习权重和偏置",
+        "每个 EncoderLayer 的 conv1、conv2: 1x1 Conv1d 可学习权重和偏置",
+        "每个 EncoderLayer 的 norm1、norm2 及 Encoder 最终 norm: LayerNorm 可学习缩放和平移参数",
+        "DSAttention 本身不包含可训练权重；tau 和 delta 来自 preprocessing 槽位"
+      ],
+      "rationale": "编码器是所有任务共享的主干。DSAttention 使用未缩放分数 score=(QK^T)*tau+delta，再乘注意力缩放系数并执行 softmax；编码器采用非因果全可见注意力。每层包含注意力残差分支、归一化、卷积前馈残差分支和最终归一化。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "批次维、解码查询长度维、编码序列维、多头维和模型维",
+      "source_location": "Transformer_EncDec.py: DecoderLayer, Decoder；SelfAttention_Family.py: AttentionLayer, DSAttention；Nonstationary_Transformer.py: Model.__init__ 的预测条件分支和 Model.forecast",
+      "input_spec": "仅预测任务：解码 token: [B, label_len + pred_len, d_model]；cross=enc_out: [B, S, d_model]；tau: [B, 1]；delta: [B, S]；x_mask=None；cross_mask=None。",
+      "output_spec": "预测任务：解码隐藏状态 [B, label_len + pred_len, d_model]，投影输出 [B, label_len + pred_len, c_out]。imputation、anomaly_detection、classification：严格为 no_op，不实例化、不调用任何 Decoder/预测头。",
+      "weight_source": [
+        "仅预测任务实例化 decoder 自注意力和交叉注意力的 Q/K/V/out Linear 权重与偏置",
+        "仅预测任务实例化 DecoderLayer 的 conv1、conv2 权重与偏置",
+        "仅预测任务实例化 DecoderLayer 的 norm1、norm2、norm3 和 Decoder 最终 norm 参数",
+        "仅预测任务实例化 Decoder.projection: d_model 到 c_out 的 Linear 权重与偏置",
+        "非预测任务没有 decoder 权重"
+      ],
+      "rationale": "源码只在 long_term_forecast 和 short_term_forecast 分支创建显式 Decoder。每个解码层先执行因果 DSAttention 自注意力，再执行以编码器输出为 key/value 的交叉注意力；两层均保留残差、归一化和卷积前馈分支。其他三个任务必须保持 decoder no_op，任务线性输出归入 postprocessing。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "输出时间维、输出变量维或类别维",
+      "source_location": "Nonstationary_Transformer.py: Model.forward, Model.forecast, Model.imputation, Model.anomaly_detection, Model.classification",
+      "input_spec": "forecast: Decoder 投影输出 [B, label_len + pred_len, c_out]、mean_enc: [B, 1, E]、std_enc: [B, 1, E]；imputation/anomaly_detection: 编码状态经任务投影后的 [B, S, c_out]、mean_enc、std_enc；classification: enc_out: [B, S, d_model]、x_mark_enc: [B, S, M_mark]。",
+      "output_spec": "forecast: [B, pred_len, c_out]；imputation: [B, S, c_out]；anomaly_detection: [B, S, c_out]；classification logits: [B, num_class]。",
+      "weight_source": [
+        "forecast 使用 Decoder.projection 的 Linear 权重与偏置",
+        "imputation 的 projection: d_model 到 c_out 的 Linear 权重与偏置",
+        "anomaly_detection 的 projection: d_model 到 c_out 的 Linear 权重与偏置",
+        "classification 的 projection: d_model*S 到 num_class 的 Linear 权重与偏置",
+        "反归一化、裁剪、掩码乘法、GELU、dropout 和 reshape 无可训练权重"
+      ],
+      "rationale": "统一规划任务输出头和最终输出整理。预测、插补和异常检测将标准化空间输出乘回 std_enc 并加回 mean_enc，预测随后只保留最后 pred_len 步。分类不反归一化，而是依次执行 GELU、dropout、利用 x_mark_enc 末维掩码清零填充位置、展平序列与模型维并生成类别 logits。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "preprocessing",
+      "disposition": "implement_new",
+      "target": "preprocessing",
+      "reason": "直接规划为固定槽位组件，负责任务相关归一化、统计量计算、tau/delta 估计和预测解码输入构造。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "disposition": "implement_new",
+      "target": "embedding_tokenization",
+      "reason": "直接规划为固定槽位组件，将数值、位置和时间标记并行编码并合成为 d_model token。"
+    },
+    {
+      "name": "encoder",
+      "disposition": "implement_new",
+      "target": "encoder",
+      "reason": "作为所有任务共享的主编码器组件，保留 DSAttention 调制、注意力残差和卷积前馈残差。"
+    },
+    {
+      "name": "decoder",
+      "disposition": "implement_new",
+      "target": "decoder",
+      "reason": "作为条件组件实现：仅预测任务使用显式 Decoder；其他任务在同槽位明确为 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "disposition": "implement_new",
+      "target": "postprocessing",
+      "reason": "集中容纳各任务输出头、反归一化、掩码、裁剪、展平和条件分支，避免把任务头误作 decoder。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "模型输入 x_enc、x_dec、x_mark_enc、x_mark_dec，以及 imputation 的 mask",
+      "output_to": "encoder、embedding_tokenization、decoder、postprocessing",
+      "note": "按 task_name 分支：预测/异常检测/分类从 x_enc 计算 mean_enc 和 std_enc；插补从掩码内观测计算统计量。预测、异常检测和插补生成标准化编码输入，分类保留原始 x_enc。Projector 始终从 x_raw 和相应统计量生成 tau=[B,1]、delta=[B,S]；tau 经 clamp(max=80) 后 exp。预测额外构造 x_dec_new=[归一化历史 label_len, 零 pred_len]。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing 的编码输入 x_enc、可选 x_mark_enc；预测分支另接收 x_dec_new、可选 x_mark_dec",
+      "output_to": "encoder 和条件 decoder",
+      "note": "编码侧并行产生 value token、position embedding 和可选 temporal embedding，求和后 dropout，得到 [B,S,d_model]。预测侧使用独立解码 DataEmbedding，得到 [B,label_len+pred_len,d_model]；其他任务不产生解码 token。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization 的编码 token，以及 preprocessing 的 tau 和 delta",
+      "output_to": "decoder 的 cross 输入；其他任务的 postprocessing",
+      "note": "各 EncoderLayer 先执行 DSAttention。主路径为 attn_out 经 dropout 后与原 x 做残差相加，随后 norm1；并行计算 conv1-激活-dropout-conv2-dropout 的前馈分支，再与归一化后的 x 做第二次残差相加并经 norm2。所有层共享同一 tau/delta，Encoder 末端执行最终 LayerNorm。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "仅预测任务：embedding_tokenization 的解码 token、encoder 的 enc_out、preprocessing 的 tau 和 delta",
+      "output_to": "仅预测任务的 postprocessing",
+      "note": "条件分支：long_term_forecast 或 short_term_forecast 执行显式 Decoder。每个 DecoderLayer 先进行带三角因果掩码的 DSAttention 自注意力，并保留 x + dropout(attn_out) 残差；再以 enc_out 为 key/value 进行交叉注意力，构造 x + dropout(cross_out) 残差；随后执行 norm、1x1 卷积前馈分支和第三次残差相加。Decoder 末端 LayerNorm 后投影到 c_out。imputation、anomaly_detection、classification 在此严格 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "预测分支接收 decoder 投影输出；插补和异常检测分支接收 encoder 投影输出；分类分支接收 encoder 输出和 x_mark_enc",
+      "output_to": "模型最终输出",
+      "note": "预测分支执行 dec_out * std_enc + mean_enc，再裁剪为最后 pred_len 步。插补和异常检测执行 enc_out * std_enc + mean_enc。分类分支执行 enc_out -> GELU -> dropout -> x_mark_enc.unsqueeze(-1) 掩码清零 -> reshape(B,S*d_model) -> Linear(num_class)。分类路径无反归一化。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "FullAttention",
+      "reason": "NONSTATIONARY_TRANSFORMER 的实际编码器和解码器使用 DSAttention；FullAttention 仅由未启用的 TwoStageAttentionLayer 间接引用，不属于当前执行路径。"
+    },
+    {
+      "name": "ProbAttention",
+      "reason": "当前模型未实例化 ProbAttention；它与去平稳 tau/delta 调制机制无关。"
+    },
+    {
+      "name": "ReformerLayer",
+      "reason": "当前模型未实例化 ReformerLayer，且其接口不支持本模型需要的 tau/delta 去平稳调制。"
+    },
+    {
+      "name": "TwoStageAttentionLayer",
+      "reason": "当前模型未实例化该两阶段注意力结构，不能替代固定的 encoder 槽位。"
+    },
+    {
+      "name": "ConvLayer",
+      "reason": "Encoder 当前没有配置 conv_layers；编码器中的卷积前馈由 EncoderLayer.conv1 和 conv2 实现，因此独立的 ConvLayer 不进入执行路径。"
+    },
+    {
+      "name": "DataEmbedding_inverted 与 DataEmbedding_wo_pos",
+      "reason": "当前模型只实例化和使用 DataEmbedding；另外两个嵌入变体未接入任何任务路径。"
+    },
+    {
+      "name": "将插补、异常检测或分类任务头视为 decoder",
+      "reason": "这些任务在源码中均没有显式 Decoder。它们的线性投影属于 postprocessing，decoder 槽位在这些条件下必须为 no_op。"
+    }
+  ],
+  "summary": "按五个固定槽位完成粗粒度规划：preprocessing 统一处理任务相关统计量、归一化、tau/delta 估计及预测输入构造；embedding_tokenization 并行融合数值、位置和时间表示；encoder 承担共享的 DSAttention 编码主干及两层残差结构；decoder 仅在预测任务启用，其他任务严格 no_op；postprocessing 承载任务投影、反归一化、掩码、裁剪和分类展平。整体保留了条件任务分支、embedding 并联分支、encoder/decoder 残差分支以及预测分支中的历史值与零占位拼接。"
+}

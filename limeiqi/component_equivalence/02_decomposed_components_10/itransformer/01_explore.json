@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "preprocessing：逐变量实例归一化",
+      "source_location": "iTransformer.py::Model.forecast、Model.imputation、Model.anomaly_detection",
+      "description": "在编码前，对每个批次中的每个变量沿时间维统计均值和标准差，并执行标准化。均值为 x_enc.mean(1)，标准差为 sqrt(var(x_enc, dim=1, unbiased=False)+1e-5)。该机制用于预测、插补和异常检测；分类分支不执行该步骤。统计量保留下来，并在预测头之后用于反归一化。",
+      "stage": "preprocessing",
+      "dimension": "时间维 L 上分别归一化各变量；输入和输出均保留 B×L×N",
+      "input_spec": "x_enc: [B, L, N]，L 为观测序列长度，N 为变量数；forecast 和 imputation 使用 x_mark_enc，anomaly_detection 不使用时间标记。",
+      "output_spec": "归一化后的 x_enc: [B, L, N]；means: [B, 1, N]，stdev: [B, 1, N]。",
+      "confidence": 0.99
+    },
+    {
+      "name": "embedding_tokenization：反转维度嵌入与变量 token 化",
+      "source_location": "Embed.py::DataEmbedding_inverted；iTransformer.py::Model.__init__",
+      "description": "将 [B, L, N] 输入先置换为 [B, N, L]，使每个变量而非每个时间点成为一个 token。随后用 Linear(c_in, d_model) 将时间序列映射到 d_model 维。若提供 x_mark，则先将时间标记置换为 [B, N, T_mark]，并与值序列沿变量/token 维拼接；这要求标记宽度与变量数 N 匹配。最后施加 Dropout。这里没有使用普通 DataEmbedding 的位置编码或时间嵌入模块。",
+      "stage": "embedding_tokenization",
+      "dimension": "token 数为变量数 N，每个 token 的表示维度为 d_model",
+      "input_spec": "归一化后的 x_enc: [B, L, N]；可选 x_mark_enc: [B, L, N]，经置换后为 [B, N, L] 并与 x_enc 沿维度 1 拼接。",
+      "output_spec": "enc_embedding 输出: [B, N, d_model]；无 x_mark 时由 Linear(L, d_model) 单独完成映射。",
+      "confidence": 0.99
+    },
+    {
+      "name": "encoder：变量 token 自注意力编码主干",
+      "source_location": "Transformer_EncDec.py::Encoder、EncoderLayer；SelfAttention_Family.py::FullAttention、AttentionLayer；iTransformer.py::Model.__init__",
+      "description": "Encoder 以 N 个变量 token 为序列执行多层非因果自注意力。每个 EncoderLayer 先通过多头 FullAttention 计算变量间相关性，并使用 x = x + dropout(new_x) 的残差接线；随后以 LayerNorm 归一化，使用两个 kernel_size=1 的 Conv1d 构成逐 token 的 d_model→d_ff→d_model 前馈网络，再次通过 x+y 残差合并并 LayerNorm。整个 Encoder 堆叠结束后再执行一次 LayerNorm。",
+      "stage": "encoder",
+      "dimension": "主干序列轴为变量维 N，隐藏维为 d_model；FullAttention 的缩放默认为 1/sqrt(E)",
+      "input_spec": "变量 token 序列: [B, N, d_model]，attn_mask=None。",
+      "output_spec": "编码结果: [B, N, d_model]；attns 为各层注意力列表，但 FullAttention 以 output_attention=False 构造，因此各层实际返回 None。",
+      "confidence": 0.99
+    },
+    {
+      "name": "decoder：no_op（无显式解码阶段）",
+      "source_location": "iTransformer.py::Model.forecast、Model.imputation、Model.anomaly_detection、Model.classification",
+      "description": "源码没有构造 Decoder、DecoderLayer 或跨注意力解码过程。编码后的变量表示直接进入任务相关的线性预测头，因此不能把预测头描述为显式 decoder。x_dec 和 x_mark_dec 在 forecast、imputation 中也没有被使用。",
+      "stage": "decoder",
+      "dimension": "no_op",
+      "input_spec": "无独立解码输入；编码器输出 [B, N, d_model] 直接交给后处理预测头。",
+      "output_spec": "无独立解码输出。",
+      "confidence": 1.0
+    },
+    {
+      "name": "postprocessing：任务相关预测头、反归一化与输出整理",
+      "source_location": "iTransformer.py::Model.__init__、Model.forecast、Model.imputation、Model.anomaly_detection、Model.classification、Model.forward",
+      "description": "预测/插补/异常检测共用 Linear(d_model, 目标长度) 形式的逐 token 预测头：预测目标长度为 pred_len，插补和异常检测目标长度为 seq_len。预测头输出先由 [B, N, 目标长度] 置换为 [B, 目标长度, N]，并裁剪到 N 个变量；随后用保存的 stdev 和 means 执行反归一化。forecast 在 forward 中进一步仅保留最后 pred_len 个时间位置。分类分支不归一化，而是对编码结果执行 GELU、Dropout、展平为 [B, N*d_model]，再投影为类别 logits。",
+      "stage": "postprocessing",
+      "dimension": "输出阶段在变量 token 维 N 上投影或重排；预测/插补/异常检测恢复到时间轴",
+      "input_spec": "encoder 输出: [B, N, d_model]；预测、插补和异常检测还使用 means/stdev: [B, 1, N]。分类分支忽略 x_mark_enc。",
+      "output_spec": "forecast 内部输出及最终输出: [B, pred_len, N]；imputation: [B, L, N]；anomaly_detection: [B, L, N]；classification: [B, num_class]。",
+      "confidence": 0.99
+    }
+  ],
+  "forward_walkthrough": "1. Model.forward 根据 task_name 分派到 forecast、imputation、anomaly_detection 或 classification；mask 只被传给 imputation，但 imputation 内部没有使用它。2. forecast、imputation、anomaly_detection 首先沿时间维对每个变量计算 means 和 stdev，将 x_enc 从 [B,L,N] 标准化为 [B,L,N]。classification 不经过此预处理。3. DataEmbedding_inverted 将序列从 [B,L,N] 置换为 [B,N,L]。有 x_mark 时，x_mark 经置换并与值序列沿变量维拼接；线性层把每个变量的时间序列映射为 d_model 维 token。无标记时仅映射值序列。Dropout 后得到 [B,N,d_model]。4. Encoder 对 N 个变量 token 执行多层非因果多头自注意力。每层包含注意力残差、LayerNorm、kernel_size=1 的逐 token 前馈网络和前馈残差；堆叠后进行最终 LayerNorm，得到 [B,N,d_model]。模型不存在显式 decoder。5. 在 forecast、imputation 和 anomaly_detection 中，Linear 预测头把每个变量 token 从 d_model 投影到 pred_len 或 seq_len，得到 [B,N,目标长度]；permute 后成为 [B,目标长度,N]。预测/插补/异常检测随后分别乘以沿目标长度广播的 stdev 并加 means，恢复原始尺度。forecast 的 forward 最终裁剪为最后 pred_len 个时间位置。6. classification 对 [B,N,d_model] 执行 GELU 和 Dropout，展平为 [B,N*d_model]，再由 Linear 输出 [B,num_class] 类别 logits。",
+  "summary": "该实现的核心是 iTransformer 的变量 token 化：时间序列先按变量反转，使 N 个变量成为 N 个 token，再由 Transformer Encoder 建模变量间依赖。预测、插补和异常检测在编码前采用逐变量实例归一化，在任务预测头后反归一化；没有显式 Decoder。分类分支绕过归一化，将全部变量 token 的隐藏表示展平后直接分类。"
+}

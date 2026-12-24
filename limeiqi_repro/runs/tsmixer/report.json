@@ -1,0 +1,318 @@
+{
+  "model": "TSMixer",
+  "key": "tsmixer",
+  "stage": "done",
+  "error": "",
+  "explore": {
+    "mechanisms": [
+      {
+        "name": "time_mixing_with_residual",
+        "source_location": "zoo/models/tsmixer.py: forward, lines 22-23",
+        "description": "在时间维度（序列长度）上应用两层线性变换（Linear -> GELU -> Linear），并与原始输入相加形成残差连接。输入先 permute 为 (B, C, L) 以在最后一维做时间混合。",
+        "stage": "encoder",
+        "dimension": "time (seq_len)",
+        "input_spec": "(B, C, L) after permute from (B, L, C)",
+        "output_spec": "(B, C, L) with residual addition",
+        "confidence": 1.0
+      },
+      {
+        "name": "feature_mixing_with_residual",
+        "source_location": "zoo/models/tsmixer.py: forward, lines 24-25",
+        "description": "在特征维度（通道/变量数）上应用两层线性变换（Linear -> GELU -> Linear），并与时间混合的输出相加形成残差连接。输入先 permute 为 (B, L, C) 以在最后一维做特征混合。",
+        "stage": "encoder",
+        "dimension": "feature (enc_in)",
+        "input_spec": "(B, L, C) after permute from (B, C, L)",
+        "output_spec": "(B, L, C) with residual addition",
+        "confidence": 1.0
+      },
+      {
+        "name": "prediction_head",
+        "source_location": "zoo/models/tsmixer.py: forward, lines 26-27",
+        "description": "将特征混合后的输出 permute 为 (B, C, L)，通过一个线性层将序列长度 L 映射到预测长度 H，再 permute 回 (B, H, C) 作为最终输出。",
+        "stage": "postprocessing",
+        "dimension": "time (seq_len -> pred_len)",
+        "input_spec": "(B, C, L) after permute from (B, L, C)",
+        "output_spec": "(B, H, C) after final permute",
+        "confidence": 1.0
+      }
+    ],
+    "forward_walkthrough": "输入 x (B, L, C) 首先 permute 为 (B, C, L) 进入时间混合模块：经过 time_fc1 (L->hidden) -> GELU -> time_fc2 (hidden->L) 后与原始 h 相加（残差）。然后 permute 为 (B, L, C) 进入特征混合模块：经过 feat_fc1 (C->hidden) -> GELU -> feat_fc2 (hidden->C) 后与原始 f 相加（残差）。最后 permute 为 (B, C, L) 通过预测头 head (L->H)，再 permute 回 (B, H, C) 输出。",
+    "summary": "该模型是一个轻量级 TSMixer 变体，仅包含两个核心混合模块（时间混合 + 特征混合，均带残差）和一个线性预测头。没有独立的预处理、嵌入/分词或解码阶段；所有机制均属于编码主干（encoder）和输出后处理（postprocessing）。"
+  },
+  "plan": {
+    "components": [
+      {
+        "name": "preprocessing",
+        "dimension": "none",
+        "source_location": "no_op",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, L, C)",
+        "weight_source": [],
+        "rationale": "模型没有独立的预处理步骤（如归一化、填充、掩码等），输入直接进入编码器，因此设为 no_op。"
+      },
+      {
+        "name": "embedding_tokenization",
+        "dimension": "none",
+        "source_location": "no_op",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, L, C)",
+        "weight_source": [],
+        "rationale": "模型没有嵌入或分词阶段，原始数值特征直接输入，因此设为 no_op。"
+      },
+      {
+        "name": "encoder",
+        "dimension": "time (seq_len) and feature (enc_in)",
+        "source_location": "zoo/models/tsmixer.py: forward, lines 22-25",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, L, C)",
+        "weight_source": [
+          "time_fc1.weight",
+          "time_fc1.bias",
+          "time_fc2.weight",
+          "time_fc2.bias",
+          "feat_fc1.weight",
+          "feat_fc1.bias",
+          "feat_fc2.weight",
+          "feat_fc2.bias"
+        ],
+        "rationale": "编码器由两个核心混合模块组成：时间混合（time_mixing_with_residual）和特征混合（feature_mixing_with_residual），两者均带残差连接。输入先经过时间混合（permute为(B,C,L)后做线性变换+GELU+残差），再经过特征混合（permute回(B,L,C)后做线性变换+GELU+残差）。这两个模块共同构成编码主干，没有其他编码层。"
+      },
+      {
+        "name": "decoder",
+        "dimension": "none",
+        "source_location": "no_op",
+        "input_spec": "none",
+        "output_spec": "none",
+        "weight_source": [],
+        "rationale": "模型没有独立的解码器结构，预测头属于后处理，因此设为 no_op。"
+      },
+      {
+        "name": "postprocessing",
+        "dimension": "time (seq_len -> pred_len)",
+        "source_location": "zoo/models/tsmixer.py: forward, lines 26-27",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, H, C)",
+        "weight_source": [
+          "head.weight",
+          "head.bias"
+        ],
+        "rationale": "后处理包含预测头：将编码器输出的(B, L, C) permute为(B, C, L)，通过线性层head将序列长度L映射到预测长度H，再permute回(B, H, C)作为最终输出。没有逆归一化或残差恢复。"
+      }
+    ],
+    "dispositions": [
+      {
+        "name": "time_mixing_with_residual",
+        "disposition": "merge_into",
+        "target": "encoder",
+        "reason": "时间混合是编码器的一部分，与特征混合共同构成编码主干，不应单独拆分为组件。"
+      },
+      {
+        "name": "feature_mixing_with_residual",
+        "disposition": "merge_into",
+        "target": "encoder",
+        "reason": "特征混合是编码器的一部分，与时间混合共同构成编码主干，不应单独拆分为组件。"
+      },
+      {
+        "name": "prediction_head",
+        "disposition": "merge_into",
+        "target": "postprocessing",
+        "reason": "预测头属于输出后处理阶段，负责将编码后的序列长度映射到预测长度，不应视为解码器。"
+      }
+    ],
+    "forward_plan": [
+      {
+        "order": 1,
+        "component": "preprocessing",
+        "input_from": "raw_input (B, L, C)",
+        "output_to": "encoder",
+        "note": "no_op，直接透传输入。"
+      },
+      {
+        "order": 2,
+        "component": "embedding_tokenization",
+        "input_from": "preprocessing",
+        "output_to": "encoder",
+        "note": "no_op，直接透传。"
+      },
+      {
+        "order": 3,
+        "component": "encoder",
+        "input_from": "embedding_tokenization",
+        "output_to": "postprocessing",
+        "note": "先时间混合（permute为(B,C,L) -> time_fc1 -> GELU -> time_fc2 -> 残差加回），再特征混合（permute回(B,L,C) -> feat_fc1 -> GELU -> feat_fc2 -> 残差加回）。输出仍为(B, L, C)。"
+      },
+      {
+        "order": 4,
+        "component": "decoder",
+        "input_from": "encoder",
+        "output_to": "postprocessing",
+        "note": "no_op，直接透传。"
+      },
+      {
+        "order": 5,
+        "component": "postprocessing",
+        "input_from": "decoder",
+        "output_to": "output (B, H, C)",
+        "note": "将(B, L, C) permute为(B, C, L)，通过head线性层映射到(B, C, H)，再permute回(B, H, C)输出。"
+      }
+    ],
+    "rejected": [
+      {
+        "name": "decoder 作为独立组件",
+        "reason": "模型没有解码器结构，预测头属于后处理，不能冒充解码器。"
+      },
+      {
+        "name": "时间混合和特征混合拆分为独立组件",
+        "reason": "两者紧密耦合构成编码器主干，且无其他编码层，合并为encoder更符合粗粒度规划原则。"
+      }
+    ],
+    "summary": "TSMixer-lite 模型被规划为5个固定槽位：preprocessing（no_op）、embedding_tokenization（no_op）、encoder（包含时间混合和特征混合两个残差模块）、decoder（no_op）、postprocessing（包含线性预测头）。所有可训练权重均位于encoder和postprocessing中。前向流程为：输入(B,L,C)经预处理和嵌入（均透传）进入编码器，编码器先做时间混合再做特征混合，输出仍为(B,L,C)；然后经解码器（透传）进入后处理，通过线性层将序列长度映射到预测长度，最终输出(B,H,C)。"
+  },
+  "dec": {
+    "files": [
+      {
+        "path": "components/preprocessing.py",
+        "content": "import torch.nn as nn\n\nclass Preprocessing(nn.Module):\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, x):\n        return x\n"
+      },
+      {
+        "path": "components/embedding_tokenization.py",
+        "content": "import torch.nn as nn\n\nclass EmbeddingTokenization(nn.Module):\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, x):\n        return x\n"
+      },
+      {
+        "path": "components/encoder.py",
+        "content": "import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\nclass Encoder(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.time_fc1 = nn.Linear(configs.seq_len, configs.hidden)\n        self.time_fc2 = nn.Linear(configs.hidden, configs.seq_len)\n        self.feat_fc1 = nn.Linear(configs.enc_in, configs.hidden)\n        self.feat_fc2 = nn.Linear(configs.hidden, configs.enc_in)\n\n    def forward(self, x):\n        # x: (B, L, C)\n        h = x.permute(0, 2, 1)                       # (B, C, L)\n        h = h + self.time_fc2(F.gelu(self.time_fc1(h)))     # 时间维混合 + 残差\n        f = h.permute(0, 2, 1)                       # (B, L, C)\n        f = f + self.feat_fc2(F.gelu(self.feat_fc1(f)))     # 通道维混合 + 残差\n        return f\n"
+      },
+      {
+        "path": "components/decoder.py",
+        "content": "import torch.nn as nn\n\nclass Decoder(nn.Module):\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, x):\n        return x\n"
+      },
+      {
+        "path": "components/postprocessing.py",
+        "content": "import torch.nn as nn\n\nclass Postprocessing(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.head = nn.Linear(configs.seq_len, configs.pred_len)\n\n    def forward(self, x):\n        # x: (B, L, C)\n        y = self.head(x.permute(0, 2, 1))             # (B, C, H)\n        return y.permute(0, 2, 1)                    # (B, H, C)\n"
+      }
+    ],
+    "components": [
+      {
+        "name": "preprocessing",
+        "class_name": "Preprocessing",
+        "dimension": "none",
+        "files": [
+          "components/preprocessing.py"
+        ],
+        "source_location": "components/preprocessing.py: Preprocessing.forward",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, L, C)",
+        "weight_mapping": {},
+        "adapter_notes": [],
+        "rationale": "模型没有独立的预处理步骤（如归一化、填充、掩码等），输入直接进入编码器，因此设为 no_op。"
+      },
+      {
+        "name": "embedding_tokenization",
+        "class_name": "EmbeddingTokenization",
+        "dimension": "none",
+        "files": [
+          "components/embedding_tokenization.py"
+        ],
+        "source_location": "components/embedding_tokenization.py: EmbeddingTokenization.forward",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, L, C)",
+        "weight_mapping": {},
+        "adapter_notes": [],
+        "rationale": "模型没有嵌入或分词阶段，原始数值特征直接输入，因此设为 no_op。"
+      },
+      {
+        "name": "encoder",
+        "class_name": "Encoder",
+        "dimension": "time (seq_len) and feature (enc_in)",
+        "files": [
+          "components/encoder.py"
+        ],
+        "source_location": "components/encoder.py: Encoder.forward",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, L, C)",
+        "weight_mapping": {
+          "time_fc1.weight": "time_fc1.weight",
+          "time_fc1.bias": "time_fc1.bias",
+          "time_fc2.weight": "time_fc2.weight",
+          "time_fc2.bias": "time_fc2.bias",
+          "feat_fc1.weight": "feat_fc1.weight",
+          "feat_fc1.bias": "feat_fc1.bias",
+          "feat_fc2.weight": "feat_fc2.weight",
+          "feat_fc2.bias": "feat_fc2.bias"
+        },
+        "adapter_notes": [],
+        "rationale": "编码器由两个核心混合模块组成：时间混合（time_mixing_with_residual）和特征混合（feature_mixing_with_residual），两者均带残差连接。输入先经过时间混合（permute为(B,C,L)后做线性变换+GELU+残差），再经过特征混合（permute回(B,L,C)后做线性变换+GELU+残差）。这两个模块共同构成编码主干，没有其他编码层。"
+      },
+      {
+        "name": "decoder",
+        "class_name": "Decoder",
+        "dimension": "none",
+        "files": [
+          "components/decoder.py"
+        ],
+        "source_location": "components/decoder.py: Decoder.forward",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, L, C)",
+        "weight_mapping": {},
+        "adapter_notes": [],
+        "rationale": "模型没有独立的解码器结构，预测头属于后处理，因此设为 no_op。"
+      },
+      {
+        "name": "postprocessing",
+        "class_name": "Postprocessing",
+        "dimension": "time (seq_len -> pred_len)",
+        "files": [
+          "components/postprocessing.py"
+        ],
+        "source_location": "components/postprocessing.py: Postprocessing.forward",
+        "input_spec": "(B, L, C)",
+        "output_spec": "(B, H, C)",
+        "weight_mapping": {
+          "head.weight": "head.weight",
+          "head.bias": "head.bias"
+        },
+        "adapter_notes": [],
+        "rationale": "后处理包含预测头：将编码器输出的(B, L, C) permute为(B, C, L)，通过线性层head将序列长度L映射到预测长度H，再permute回(B, H, C)作为最终输出。没有逆归一化或残差恢复。"
+      }
+    ],
+    "forward_mappings": [
+      {
+        "order": 1,
+        "component": "preprocessing",
+        "input": "raw_input (B, L, C)",
+        "output": "preprocessed (B, L, C)",
+        "adapter_note": "no_op，直接透传输入。"
+      },
+      {
+        "order": 2,
+        "component": "embedding_tokenization",
+        "input": "preprocessed (B, L, C)",
+        "output": "embedded (B, L, C)",
+        "adapter_note": "no_op，直接透传。"
+      },
+      {
+        "order": 3,
+        "component": "encoder",
+        "input": "embedded (B, L, C)",
+        "output": "encoded (B, L, C)",
+        "adapter_note": "先时间混合（permute为(B,C,L) -> time_fc1 -> GELU -> time_fc2 -> 残差加回），再特征混合（permute回(B,L,C) -> feat_fc1 -> GELU -> feat_fc2 -> 残差加回）。输出仍为(B, L, C)。"
+      },
+      {
+        "order": 4,
+        "component": "decoder",
+        "input": "encoded (B, L, C)",
+        "output": "decoded (B, L, C)",
+        "adapter_note": "no_op，直接透传。"
+      },
+      {
+        "order": 5,
+        "component": "postprocessing",
+        "input": "decoded (B, L, C)",
+        "output": "output (B, H, C)",
+        "adapter_note": "将(B, L, C) permute为(B, C, L)，通过head线性层映射到(B, C, H)，再permute回(B, H, C)输出。"
+      }
+    ],
+    "notes": "所有组件均为粗粒度实现，无歧义分支。preprocessing、embedding_tokenization、decoder 为 no_op 透传。encoder 内部包含时间混合和特征混合两个残差子模块，但作为整体实现。postprocessing 包含预测头线性层。所有权重映射直接对应原模型 state_dict 中的 key。"
+  },
+  "seconds": 138.6
+}

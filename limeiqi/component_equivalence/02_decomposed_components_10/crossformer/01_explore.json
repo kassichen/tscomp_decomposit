@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "preprocessing：输入时轴转换与右端复制补齐",
+      "source_location": "Crossformer.py: forecast/imputation/anomaly_detection/classification 中的 x_enc.permute(0, 2, 1)；Embed.py: PatchEmbedding.__init__/forward 中的 padding_patch_layer",
+      "description": "模型没有均值方差归一化、趋势分解或频域预处理。实际前置变换是先把 [B, L, D] 的批次时序布局转为 [B, D, L]，随后使用 ReplicationPad1d 在时间轴右端补零，将长度从 seq_len 对齐到 pad_in_len = ceil(seq_len / 12) * 12。该补齐保证固定长度分段能够完整划分。",
+      "stage": "preprocessing",
+      "dimension": "B=批大小，L=原输入长度，D=变量数，pad_in_len=补齐后输入长度",
+      "input_spec": "x_enc: [B, seq_len, D]",
+      "output_spec": "逻辑上的补齐时序: [B, D, pad_in_len]；该结果在 PatchEmbedding.forward 内部继续执行分块和投影",
+      "confidence": 0.99
+    },
+    {
+      "name": "embedding_tokenization：非重叠分段、线性投影与双层位置表示",
+      "source_location": "Embed.py: PatchEmbedding.forward、PositionalEmbedding；Crossformer.py: enc_value_embedding、enc_pos_embedding、pre_norm 以及各任务方法中的 embedding 部分",
+      "description": "补齐后的每个变量序列以 patch_len=12、stride=12 做无重叠 unfold，形成长度为 in_seg_num=pad_in_len/12 的片段。每个片段由无偏置 Linear(12, d_model) 投影为 token，并叠加 PatchEmbedding 内部的正弦位置编码。随后序列恢复为 [B, D, in_seg_num, d_model]，再叠加可学习的变量级分段位置参数 enc_pos_embedding[1, D, in_seg_num, d_model]，最后经 pre_norm LayerNorm。该实现不读取 x_mark_enc，因此预测标记时间信息没有进入表示。",
+      "stage": "embedding_tokenization",
+      "dimension": "D=变量数，S_in=输入片段数，d_model=隐藏维度",
+      "input_spec": "补齐后的时序: [B, D, pad_in_len]；unfold 后内部形状为 [B, D, S_in, 12]",
+      "output_spec": "编码器输入 token: [B, D, S_in, d_model]，其中 S_in=pad_in_len/12",
+      "confidence": 0.99
+    },
+    {
+      "name": "encoder：分层尺度编码与两阶段跨时间/跨变量注意力",
+      "source_location": "Crossformer.py: encoder=Encoder(...)；Crossformer_EncDec.py: Encoder、scale_block、SegMerging；SelfAttention_Family.py: TwoStageAttentionLayer、AttentionLayer、FullAttention",
+      "description": "编码器由 e_layers 个 scale_block 串联。第一块保留原始片段分辨率；后续块先通过 SegMerging 将每 win_size=2 个相邻片段拼接、LayerNorm 后由 Linear(2*d_model, d_model) 融合，使片段数逐层约减半。每个尺度块随后执行 TwoStageAttentionLayer：跨时间阶段让每个变量的不同时间片段进行多头全注意力；跨变量阶段使用每个片段上的 factor 个可学习 router 向量，先由变量向 router 汇聚，再由 router 向变量分发，建立变量间依赖。阶段内部采用残差与 LayerNorm：时间分支为 time_in + dropout(time_enc)，再接 MLP 残差；变量分支为 dim_send + dropout(dim_receive)，再接第二个 MLP 残差。Encoder 保存每个块的输出，供预测解码器逐层交叉注意。",
+      "stage": "encoder",
+      "dimension": "S_l=第 l 个尺度的片段数，d_model=隐藏维度，factor=router 数量",
+      "input_spec": "token: [B, D, S_in, d_model]",
+      "output_spec": "enc_out 为列表，元素依次对应输入尺度及每个编码块后的结果；第 l 个元素通常为 [B, D, ceil(S_in / 2^l), d_model]，其中 l 从 0 到 e_layers-1，末级片段数与 out_seg_num=ceil(S_in/2^(e_layers-1)) 对齐",
+      "confidence": 0.98
+    },
+    {
+      "name": "decoder：显式多尺度交叉注意解码（仅预测任务执行）",
+      "source_location": "Crossformer.py: dec_pos_embedding、decoder=Decoder(...)、forecast；Crossformer_EncDec.py: Decoder、DecoderLayer；SelfAttention_Family.py: TwoStageAttentionLayer、AttentionLayer、FullAttention",
+      "description": "预测任务存在显式 Decoder，共 e_layers+1 个 DecoderLayer。Decoder 输入不是 x_dec，而是复制到批次维度的可学习 dec_pos_embedding。每层先通过两阶段注意力在输出片段和变量维之间交换信息；随后将查询端整理为 [(B*D), S_out, d_model]，以 DecoderLayer 当前层对应的编码器输出为键和值执行全交叉注意力。交叉注意残差为 x + dropout(cross_attention_output)，随后经 norm1；MLP 分支采用 x + MLP(norm1(x)) 并经 norm2。每层还将 d_model 线性映射回 seg_len=12 得到局部预测，所有解码层的局部预测逐元素相加，最后重排为 [B, S_out*12, D]。对于 imputation、anomaly_detection 和 classification，源码不会调用此 Decoder。",
+      "stage": "decoder",
+      "dimension": "S_out=输出片段数，R=每个片段的 seg_len，D=变量数",
+      "input_spec": "decoder token: [B, D, S_out, d_model]；cross attention 的键和值来自 enc_out[i]: [B, D, S_i, d_model]",
+      "output_spec": "未裁剪预测: [B, S_out*seg_len, D]，其中 S_out=pad_out_len/12、pad_out_len=ceil(pred_len/12)*12",
+      "confidence": 0.99
+    },
+    {
+      "name": "postprocessing：任务专用预测头、输出重排与长度裁剪",
+      "source_location": "Crossformer.py: head、flatten、dropout、projection、imputation、anomaly_detection、classification、forward；models.PatchTST.py: FlattenHead（仅由 Crossformer.py 中的导入和调用可见）",
+      "description": "预测任务在 Decoder 后裁掉为长度对齐而添加的尾部分段，返回最后 pred_len 个时间点。插补和异常检测不使用 Decoder，而是把编码器末级输出重排为 [B, D, d_model, out_seg_num] 后送入 FlattenHead，再转置为 [B, seq_len, D]；所给源码未包含 FlattenHead 的实现，因此不能进一步断言其内部重排细节。分类任务将末级编码输出重排并展平为 [B, D*d_model*out_seg_num]，经 Dropout 和 Linear 映射到 num_class。模型没有反归一化或趋势恢复。",
+      "stage": "postprocessing",
+      "dimension": "输出长度因任务分别为 pred_len、seq_len 或 num_class",
+      "input_spec": "预测任务输入 dec_out: [B, pad_out_len, D]；插补/异常检测输入 enc_out[-1]: [B, D, out_seg_num, d_model]；分类输入同为 [B, D, out_seg_num, d_model]",
+      "output_spec": "长短期预测: [B, pred_len, D]；插补: [B, seq_len, D]；异常检测: [B, seq_len, D]；分类: [B, num_class]",
+      "confidence": 0.97
+    }
+  ],
+  "forward_walkthrough": "1. 统一入口 forward 根据 task_name 分流。预测任务进入 forecast；插补进入 imputation；异常检测进入 anomaly_detection；分类进入 classification。\n2. 输入 x_enc:[B,seq_len,D] 先 permute 为 [B,D,seq_len]。在 PatchEmbedding 内部，ReplicationPad1d 将其补齐到 [B,D,pad_in_len]，然后以 12 点无重叠分块得到 [B,D,S_in,12]，再投影并叠加片段位置编码，恢复为 [B,D,S_in,d_model]。\n3. 编码表示叠加 enc_pos_embedding 并经过 pre_norm。\n4. 编码器依次执行 e_layers 个尺度块。首块做两阶段注意力；后续块先做两阶段片段合并以降低时间分辨率，再做两阶段注意力。每一尺度的输出被保存在 enc_out 列表中。跨槽位主接线为 embedding_tokenization 的 [B,D,S_in,d_model] 直接进入 encoder。\n5. 预测任务中，enc_out 的各级结果作为 Decoder 的多层交叉注意键和值；dec_pos_embedding 提供解码查询。Decoder 每层的交叉注意输出通过残差接回该层查询，MLP 再以残差方式接回并归一化。各层线性预测头输出相加并重排成 [B,pad_out_len,D]，再在 postprocessing 裁剪为 [B,pred_len,D]。\n6. 插补和异常检测跳过显式 Decoder，直接将 enc_out[-1] 重排后送入 FlattenHead，得到 [B,seq_len,D]。分类跳过 Decoder 和 FlattenHead，将 enc_out[-1] 展平、Dropout 后投影到 [B,num_class]。\n7. 残差边界方面，跨槽位不存在从 postprocessing 反向接回 encoder 的残差；可见的核心跨阶段信息流是 encoder 多尺度输出到 decoder 的交叉注意，以及 Decoder 内部的 cross-attention 残差和 MLP 残差。",
+  "summary": "CROSSFORMER 的实际主链路是：输入布局转换与右端复制补齐 -> 12 点非重叠分块及双层位置表示 -> 逐层片段合并和两阶段跨时间/跨变量注意力编码 -> 预测任务专属的多尺度交叉注意解码 -> 裁剪或任务专用预测头。源码未实现归一化/反归一化、趋势分解、频域处理或趋势恢复；x_mark_enc 和 x_dec 在所给实现中没有被实际消费。显式 Decoder 只用于长短期预测，插补、异常检测和分类均直接使用编码器末级表示。"
+}

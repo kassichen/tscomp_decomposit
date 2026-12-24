@@ -1,0 +1,177 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "按时间维和特征维归一化；仅在 short_term_forecast 条件分支启用",
+      "source_location": "Informer.py: short_forecast()",
+      "input_spec": "x_enc: [B, L_enc, E]，原始编码输入；仅 short_term_forecast 任务使用",
+      "output_spec": "x_enc_normalized: [B, L_enc, E]；mean_enc: [B, 1, E]；std_enc: [B, 1, E]",
+      "weight_source": [
+        "无训练权重",
+        "mean_enc 和 std_enc 由当前批次 x_enc 沿时间维计算并 detach"
+      ],
+      "rationale": "短期预测路径在进入编码器前执行逐样本、逐变量的均值-方差归一化，并保留统计量供输出端反归一化。long_term_forecast、imputation、anomaly_detection 和 classification 路径不经过该预处理槽位。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "将原始变量维度映射到 d_model，并保留序列 token 维度",
+      "source_location": "Embed.py: TokenEmbedding, PositionalEmbedding, TemporalEmbedding, TimeFeatureEmbedding, DataEmbedding",
+      "input_spec": "x: [B, L, C_in]；可选 x_mark: [B, L, T]；x_mark=None 时仅使用数值和位置信息",
+      "output_spec": "token_representation: [B, L, d_model]",
+      "weight_source": [
+        "TokenEmbedding.tokenConv: Conv1d(C_in, d_model, kernel_size=3)",
+        "TemporalEmbedding 或 TimeFeatureEmbedding 的时间特征参数",
+        "固定正弦位置编码 PositionalEmbedding.pe，不参与训练",
+        "Dropout 使用配置 dropout 概率"
+      ],
+      "rationale": "编码器和解码器分别使用独立的 DataEmbedding 实例。数值序列经一维卷积 token 化，叠加位置编码；存在时间标记时再叠加离散时间嵌入或时间特征线性投影。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "在 d_model 隐藏维度建模输入时间依赖；可选蒸馏卷积改变输出时间长度",
+      "source_location": "Informer.py: Encoder construction；Transformer_EncDec.py: Encoder, EncoderLayer；SelfAttention_Family.py: AttentionLayer, ProbAttention",
+      "input_spec": "enc_out: [B, L_enc, d_model]，来自 encoder 的 DataEmbedding；attn_mask=None",
+      "output_spec": "encoder_hidden: [B, L_enc_out, d_model]；attns 列表通常为 None，因为 output_attention=False",
+      "weight_source": [
+        "ProbAttention 外层 AttentionLayer 的 query_projection、key_projection、value_projection、out_projection",
+        "每个 EncoderLayer 的 conv1、conv2 前馈卷积",
+        "EncoderLayer 的 LayerNorm",
+        "启用 distil 时各层 ConvLayer 的 downConv、BatchNorm1d 参数和偏置"
+      ],
+      "rationale": "编码器由多层 ProbAttention 自注意力和前馈残差块组成。ProbAttention 对候选查询进行稀疏 top-u 选择并更新上下文；启用 distil 且任务名包含 forecast 时，中间层后插入 ConvLayer，通过卷积、批归一化、ELU 和最大池化压缩时间长度。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "解码 token 序列与编码记忆之间的自注意力和交叉注意力；预测任务条件启用",
+      "source_location": "Informer.py: Decoder construction、long_forecast()、short_forecast()；Transformer_EncDec.py: Decoder, DecoderLayer；SelfAttention_Family.py: AttentionLayer, ProbAttention",
+      "input_spec": "decoder_input: [B, L_dec, d_model]，来自 decoder 的 DataEmbedding；cross: [B, L_enc_out, d_model]，来自 encoder；x_mask=None、cross_mask=None",
+      "output_spec": "decoded_output: [B, L_dec, c_out]；在 imputation、anomaly_detection 和 classification 任务中该槽位为 no_op，不产生解码器输出",
+      "weight_source": [
+        "Decoder 自注意力 AttentionLayer 的 query_projection、key_projection、value_projection、out_projection",
+        "Decoder 交叉注意力 AttentionLayer 的 query_projection、key_projection、value_projection、out_projection",
+        "每个 DecoderLayer 的 conv1、conv2 前馈卷积",
+        "DecoderLayer 的 LayerNorm",
+        "Decoder 末端 projection: Linear(d_model, c_out)"
+      ],
+      "rationale": "long_term_forecast 和 short_term_forecast 路径使用显式 Decoder。每层先执行带因果掩码的 ProbAttention 自注意力，再执行非因果 ProbAttention 交叉注意力，随后通过前馈卷积和残差更新表示。插补、异常检测和分类路径不调用 Decoder，因此这些条件下 decoder 槽位明确为 no_op，不能由预测头替代。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "任务特定输出投影、逆归一化、时间维裁剪和分类结果 reshape",
+      "source_location": "Informer.py: forward()、short_forecast()、imputation()、anomaly_detection()、classification()；Transformer_EncDec.py: Decoder.forward()",
+      "input_spec": "预测任务：dec_out: [B, L_dec, c_out]，short_term_forecast 额外需要 mean_enc/std_enc: [B, 1, E]；插补和异常检测：enc_out: [B, L_enc_out, d_model]；分类：enc_out: [B, L_enc, d_model] 与 x_mark_enc: [B, L_enc]",
+      "output_spec": "long_term_forecast: [B, pred_len, c_out]；short_term_forecast: [B, pred_len, c_out]；imputation: [B, L_enc_out, c_out]；anomaly_detection: [B, L_enc_out, c_out]；classification: [B, num_class]",
+      "weight_source": [
+        "imputation 和 anomaly_detection 的 projection: Linear(d_model, c_out)",
+        "classification 的 projection: Linear(d_model * seq_len, num_class)",
+        "分类路径使用 GELU 和 Dropout；无额外训练权重",
+        "短期预测使用 preprocessing 槽位保存的 mean_enc 和 std_enc 进行反归一化"
+      ],
+      "rationale": "该槽位统一承接不同任务分支的输出侧逻辑。长期预测裁剪最后 pred_len 个时间步；短期预测先反归一化再裁剪；插补和异常检测对编码器输出做线性投影；分类对编码表示执行非线性、填充位置屏蔽、展平和分类投影。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "preprocessing",
+      "disposition": "implement_new",
+      "target": "preprocessing",
+      "reason": "将 short_term_forecast 专属的均值-方差归一化独立为一个条件预处理组件，并保留统计量用于后处理。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "disposition": "implement_new",
+      "target": "embedding_tokenization",
+      "reason": "将 DataEmbedding 及其 TokenEmbedding、位置编码和时间特征编码合并为一个粗粒度嵌入组件，避免拆分为多个过细槽位。"
+    },
+    {
+      "name": "encoder",
+      "disposition": "implement_new",
+      "target": "encoder",
+      "reason": "保留 Informer 的 ProbAttention 多层编码器作为主编码组件，并包含 distil 条件下的 ConvLayer 蒸馏路径。"
+    },
+    {
+      "name": "decoder",
+      "disposition": "implement_new",
+      "target": "decoder",
+      "reason": "为 long_term_forecast 和 short_term_forecast 保留显式 Decoder；对不使用 Decoder 的任务在组件说明和装配计划中明确标记为 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "disposition": "implement_new",
+      "target": "postprocessing",
+      "reason": "将任务特定预测头、短期预测反归一化、输出裁剪以及分类展平统一放入后处理组件。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "原始 x_enc: [B, L_enc, E]",
+      "output_to": "短期预测的 enc_embedding 输入 x_enc_normalized，以及 postprocessing 所需的 mean_enc/std_enc",
+      "note": "仅 short_term_forecast 条件分支执行；其他任务跳过该槽位。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing 输出 x_enc_normalized（短期预测）或原始 x_enc（其他任务），以及可选 x_mark_enc",
+      "output_to": "encoder 输入 enc_out: [B, L_enc, d_model]",
+      "note": "encoder 使用独立的 enc_embedding；预测任务另行使用 dec_embedding 生成 decoder 输入。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization 输出 enc_out: [B, L_enc, d_model]",
+      "output_to": "预测任务供 decoder 使用 encoder_hidden: [B, L_enc_out, d_model]；非预测任务供 postprocessing 使用 enc_out",
+      "note": "包含每层注意力残差和前馈残差；distil 条件下通过 ConvLayer 对时间长度进行压缩。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "decoder 的 DataEmbedding 输出 decoder_input: [B, L_dec, d_model]，以及 encoder 输出 encoder_hidden: [B, L_enc_out, d_model]",
+      "output_to": "预测任务的 postprocessing 输入 decoded_output: [B, L_dec, c_out]",
+      "note": "仅 long_term_forecast 和 short_term_forecast 执行。Decoder 内部有自注意力残差、交叉注意力残差和前馈残差；imputation、anomaly_detection、classification 条件下为 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "decoder 输出 decoded_output；或 encoder 输出 enc_out；短期预测还需 mean_enc/std_enc，分类还需 x_mark_enc",
+      "output_to": "任务输出：long_term_forecast/short_term_forecast 为 [B, pred_len, c_out]，插补和异常检测为 [B, L_enc_out, c_out]，分类为 [B, num_class]",
+      "note": "短期预测执行 dec_out * std_enc + mean_enc；长期预测裁剪最后 pred_len 步；插补和异常检测使用编码器输出预测头；分类使用填充屏蔽、展平和分类投影。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "DataEmbedding_inverted",
+      "reason": "源码中存在但 Informer.Model 未使用；其变量维度和序列维度的转置语义不同于当前固定槽位的数据流，不纳入规划。"
+    },
+    {
+      "name": "DataEmbedding_wo_pos",
+      "reason": "源码中存在但 Informer.Model 未使用；不将未调用的嵌入变体混入核心 embedding_tokenization 组件。"
+    },
+    {
+      "name": "PatchEmbedding",
+      "reason": "源码中存在但 Informer.Model 未使用；当前 Informer 采用逐时间点 TokenEmbedding，不采用 patch 切分。"
+    },
+    {
+      "name": "DSAttention",
+      "reason": "源码中存在但 Informer.Model 的编码器和解码器均使用 ProbAttention；未启用的去平稳注意力不作为主组件。"
+    },
+    {
+      "name": "FullAttention",
+      "reason": "源码中存在但仅被 TwoStageAttentionLayer 使用，而 Informer.Model 未实例化 TwoStageAttentionLayer；不纳入核心编码器或解码器。"
+    },
+    {
+      "name": "ReformerLayer",
+      "reason": "源码中存在但 Informer.Model 未使用；不替换 ProbAttention 主路径。"
+    },
+    {
+      "name": "TwoStageAttentionLayer",
+      "reason": "源码中存在但 Informer.Model 未使用；其跨时间和跨变量两阶段结构不属于当前 Informer 的固定槽位执行路径。"
+    },
+    {
+      "name": "decoder 对非预测任务的替代预测头",
+      "reason": "插补、异常检测和分类路径只有编码器及任务输出头，没有 Decoder；不能用 projection 冒充 decoder，相关路径明确保持 decoder no_op。"
+    }
+  ],
+  "summary": "规划为五个固定槽位：preprocessing、embedding_tokenization、encoder、decoder 和 postprocessing。核心预测路径是短期预测可选的均值-方差归一化、独立编码器与解码器 DataEmbedding、ProbAttention 编码器、带因果自注意力和交叉注意力的 Decoder，以及任务特定后处理。encoder 和 decoder 内部均保留残差连接；短期预测的均值和标准差是唯一跨越预处理与后处理的显式旁路状态。对于插补、异常检测和分类，decoder 槽位为 no_op，由 encoder 输出直接进入任务特定 postprocessing。"
+}

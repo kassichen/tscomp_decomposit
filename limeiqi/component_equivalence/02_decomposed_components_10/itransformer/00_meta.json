@@ -1,0 +1,12 @@
+{
+  "model": "ITRANSFORMER",
+  "source": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\tslib\\models\\iTransformer.py",
+  "llm": "MiniMax-M2.7-highspeed",
+  "total_tokens": {
+    "input": 17539,
+    "output": 18110
+  },
+  "prompt_set": "coarse fixed slots",
+  "granularity": "coarse",
+  "pool_isolation": "从零拆：全程未注入任何已有组件池"
+}

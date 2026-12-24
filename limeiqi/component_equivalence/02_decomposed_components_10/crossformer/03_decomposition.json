@@ -1,0 +1,316 @@
+{
+  "files": [
+    {
+      "path": "crossformer_slots.py",
+      "content": "import math\nfrom typing import List, Optional\n\nimport torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass PreprocessingSlot(nn.Module):\n    def __init__(self, seq_len: int, seg_len: int = 12):\n        super().__init__()\n        self.seq_len = seq_len\n        self.seg_len = seg_len\n        self.pad_in_len = math.ceil(seq_len / seg_len) * seg_len\n        self.padding = nn.ReplicationPad1d((0, self.pad_in_len - seq_len))\n\n    def forward(self, x_enc: torch.Tensor) -> torch.Tensor:\n        # [B, L, D] -> [B, D, L]\n        x = x_enc.permute(0, 2, 1)\n        # Right-end replication padding preserves the original values and makes\n        # the final segment complete without changing the leading observations.\n        return self.padding(x)\n\n\nclass EmbeddingTokenizationSlot(nn.Module):\n    def __init__(self, enc_in: int, seq_len: int, d_model: int, seg_len: int = 12):\n        super().__init__()\n        self.enc_in = enc_in\n        self.seg_len = seg_len\n        self.pad_in_len = math.ceil(seq_len / seg_len) * seg_len\n        self.in_seg_num = self.pad_in_len // seg_len\n\n        self.value_embedding = nn.Linear(seg_len, d_model, bias=False)\n\n        pe = torch.zeros(self.in_seg_num, d_model)\n        position = torch.arange(0, self.in_seg_num, dtype=torch.float32).unsqueeze(1)\n        div_term = torch.exp(\n            torch.arange(0, d_model, 2, dtype=torch.float32)\n            * (-math.log(10000.0) / d_model)\n        )\n        pe[:, 0::2] = torch.sin(position * div_term)\n        pe[:, 1::2] = torch.cos(position * div_term)\n        self.register_buffer(\"position_embedding\", pe.unsqueeze(0))\n\n        self.enc_pos_embedding = nn.Parameter(\n            torch.randn(1, enc_in, self.in_seg_num, d_model)\n        )\n        self.pre_norm = nn.LayerNorm(d_model)\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        # x: [B, D, L_pad]\n        b, d, _ = x.shape\n        patches = x.unfold(dimension=-1, size=self.seg_len, step=self.seg_len)\n        # [B, D, S, R] -> [B*D, S, R]\n        patches = patches.reshape(b * d, patches.shape[-2], patches.shape[-1])\n        tokens = self.value_embedding(patches)\n        tokens = tokens + self.position_embedding\n        tokens = tokens.reshape(b, d, self.in_seg_num, -1)\n        tokens = tokens + self.enc_pos_embedding\n        return self.pre_norm(tokens)\n\n\nclass AttentionLayer(nn.Module):\n    def __init__(self, d_model: int, n_heads: int, dropout: float = 0.1):\n        super().__init__()\n        if d_model % n_heads != 0:\n            raise ValueError(\"d_model must be divisible by n_heads\")\n        self.n_heads = n_heads\n        self.d_head = d_model // n_heads\n        self.query_projection = nn.Linear(d_model, d_model)\n        self.key_projection = nn.Linear(d_model, d_model)\n        self.value_projection = nn.Linear(d_model, d_model)\n        self.out_projection = nn.Linear(d_model, d_model)\n        self.dropout = nn.Dropout(dropout)\n\n    def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:\n        b, lq, _ = q.shape\n        lk = k.shape[1]\n        q = self.query_projection(q).view(b, lq, self.n_heads, self.d_head).transpose(1, 2)\n        k = self.key_projection(k).view(b, lk, self.n_heads, self.d_head).transpose(1, 2)\n        v = self.value_projection(v).view(b, lk, self.n_heads, self.d_head).transpose(1, 2)\n        scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.d_head)\n        attn = self.dropout(torch.softmax(scores, dim=-1))\n        out = torch.matmul(attn, v).transpose(1, 2).reshape(b, lq, -1)\n        return self.out_projection(out)\n\n\nclass TwoStageAttentionLayer(nn.Module):\n    def __init__(self, seg_num: int, factor: int, d_model: int, n_heads: int,\n                 d_ff: int, dropout: float = 0.1):\n        super().__init__()\n        self.factor = factor\n        self.time_attention = AttentionLayer(d_model, n_heads, dropout)\n        self.dim_sender = AttentionLayer(d_model, n_heads, dropout)\n        self.dim_receiver = AttentionLayer(d_model, n_heads, dropout)\n        self.router = nn.Parameter(torch.randn(seg_num, factor, d_model))\n        self.dropout = nn.Dropout(dropout)\n        self.norm1 = nn.LayerNorm(d_model)\n        self.norm2 = nn.LayerNorm(d_model)\n        self.norm3 = nn.LayerNorm(d_model)\n        self.norm4 = nn.LayerNorm(d_model)\n        self.MLP1 = nn.Sequential(\n            nn.Linear(d_model, d_ff), nn.GELU(), nn.Linear(d_ff, d_model)\n        )\n        self.MLP2 = nn.Sequential(\n            nn.Linear(d_model, d_ff), nn.GELU(), nn.Linear(d_ff, d_model)\n        )\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        b, d, s, dm = x.shape\n\n        # Cross-time stage: each variable attends over its own time segments.\n        time_in = x.reshape(b * d, s, dm)\n        time_enc = self.time_attention(time_in, time_in, time_in)\n        dim_in = time_in + self.dropout(time_enc)\n        dim_in = self.norm1(dim_in)\n        dim_in = dim_in + self.dropout(self.MLP1(dim_in))\n        dim_in = self.norm2(dim_in)\n\n        # Cross-dimension stage: router vectors aggregate and redistribute\n        # information among variables for each segment.\n        dim_send = dim_in.reshape(b * d, s, dm).transpose(0, 1).reshape(b * s, d, dm)\n        batch_router = self.router.unsqueeze(0).expand(b, -1, -1, -1).reshape(b * s, self.factor, dm)\n        dim_buffer = self.dim_sender(batch_router, dim_send, dim_send)\n        dim_receive = self.dim_receiver(dim_send, dim_buffer, dim_buffer)\n        dim_enc = dim_send + self.dropout(dim_receive)\n        dim_enc = self.norm3(dim_enc)\n        dim_enc = dim_enc + self.dropout(self.MLP2(dim_enc))\n        dim_enc = self.norm4(dim_enc)\n\n        # [B*S, D, dm] -> [B, D, S, dm]\n        return dim_enc.reshape(b, s, d, dm).transpose(1, 2).contiguous()\n\n\nclass SegMerging(nn.Module):\n    def __init__(self, d_model: int, win_size: int):\n        super().__init__()\n        self.win_size = win_size\n        self.linear_trans = nn.Linear(win_size * d_model, d_model)\n        self.norm = nn.LayerNorm(win_size * d_model)\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        b, d, s, dm = x.shape\n        remainder = s % self.win_size\n        if remainder != 0:\n            missing = self.win_size - remainder\n            x = torch.cat((x, x[:, :, -missing:, :]), dim=2)\n        merged = []\n        for i in range(self.win_size):\n            merged.append(x[:, :, i::self.win_size, :])\n        x = torch.cat(merged, dim=-1)\n        return self.linear_trans(self.norm(x))\n\n\nclass ScaleBlock(nn.Module):\n    def __init__(self, seg_num: int, factor: int, d_model: int, n_heads: int,\n                 d_ff: int, dropout: float, win_size: int):\n        super().__init__()\n        self.merge_layer = SegMerging(d_model, win_size) if win_size > 1 else None\n        self.layer = TwoStageAttentionLayer(\n            seg_num, factor, d_model, n_heads, d_ff, dropout\n        )\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        if self.merge_layer is not None:\n            x = self.merge_layer(x)\n        return self.layer(x)\n\n\nclass EncoderSlot(nn.Module):\n    def __init__(self, seq_len: int, enc_in: int, d_model: int, n_heads: int,\n                 d_ff: int, e_layers: int, dropout: float, factor: int,\n                 seg_len: int = 12, win_size: int = 2):\n        super().__init__()\n        self.seg_len = seg_len\n        self.win_size = win_size\n        self.in_seg_num = math.ceil(seq_len / seg_len)\n        blocks = []\n        for layer_idx in range(e_layers):\n            current_seg_num = self.in_seg_num if layer_idx == 0 else math.ceil(\n                self.in_seg_num / (win_size ** layer_idx)\n            )\n            blocks.append(\n                ScaleBlock(\n                    current_seg_num,\n                    factor,\n                    d_model,\n                    n_heads,\n                    d_ff,\n                    dropout,\n                    1 if layer_idx == 0 else win_size,\n                )\n            )\n        self.encode_blocks = nn.ModuleList(blocks)\n\n    def forward(self, x: torch.Tensor) -> List[torch.Tensor]:\n        outputs = [x]\n        for block in self.encode_blocks:\n            x = block(x)\n            outputs.append(x)\n        return outputs\n\n\nclass DecoderLayer(nn.Module):\n    def __init__(self, seg_num: int, factor: int, d_model: int, n_heads: int,\n                 d_ff: int, dropout: float, seg_len: int):\n        super().__init__()\n        self.self_attention = TwoStageAttentionLayer(\n            seg_num, factor, d_model, n_heads, d_ff, dropout\n        )\n        self.cross_attention = AttentionLayer(d_model, n_heads, dropout)\n        self.norm1 = nn.LayerNorm(d_model)\n        self.norm2 = nn.LayerNorm(d_model)\n        self.dropout = nn.Dropout(dropout)\n        self.MLP1 = nn.Sequential(\n            nn.Linear(d_model, d_model), nn.GELU(), nn.Linear(d_model, d_model)\n        )\n        self.linear_pred = nn.Linear(d_model, seg_len)\n\n    def forward(self, x: torch.Tensor, cross: torch.Tensor):\n        b, d, s, dm = x.shape\n        x = self.self_attention(x)\n\n        q = x.reshape(b * d, s, dm)\n        kv = cross.reshape(b * d, cross.shape[2], dm)\n        tmp = self.cross_attention(q, kv, kv)\n        x_flat = q + self.dropout(tmp)\n        x_flat = self.norm1(x_flat)\n        x_flat = x_flat + self.MLP1(x_flat)\n        dec_output = self.norm2(x_flat)\n        dec_output = dec_output.reshape(b, d, s, dm)\n        layer_predict = self.linear_pred(dec_output)\n        layer_predict = layer_predict.reshape(b, d, s * self.linear_pred.out_features)\n        return dec_output, layer_predict\n\n\nclass DecoderSlot(nn.Module):\n    def __init__(self, enc_in: int, pred_len: int, d_model: int, n_heads: int,\n                 d_ff: int, e_layers: int, dropout: float, factor: int,\n                 seg_len: int = 12):\n        super().__init__()\n        self.seg_len = seg_len\n        self.pad_out_len = math.ceil(pred_len / seg_len) * seg_len\n        self.out_seg_num = self.pad_out_len // seg_len\n        self.dec_pos_embedding = nn.Parameter(\n            torch.randn(1, enc_in, self.out_seg_num, d_model)\n        )\n        layers = []\n        for _ in range(e_layers + 1):\n            layers.append(\n                DecoderLayer(\n                    self.out_seg_num, factor, d_model, n_heads, d_ff,\n                    dropout, seg_len\n                )\n            )\n        self.decode_layers = nn.ModuleList(layers)\n\n    def forward(self, encoder_outputs: List[torch.Tensor]) -> torch.Tensor:\n        if len(encoder_outputs) < len(self.decode_layers):\n            raise ValueError(\"decoder requires one encoder output per decoder layer\")\n        b = encoder_outputs[0].shape[0]\n        d = encoder_outputs[0].shape[1]\n        x = self.dec_pos_embedding.expand(b, -1, -1, -1)\n        final_predict = None\n        for idx, layer in enumerate(self.decode_layers):\n            x, layer_predict = layer(x, encoder_outputs[idx])\n            final_predict = (\n                layer_predict if final_predict is None\n                else final_predict + layer_predict\n            )\n        # [B, D, S*12] -> [B, S*12, D]\n        return final_predict.transpose(1, 2).contiguous()\n\n\nclass FlattenHead(nn.Module):\n    def __init__(self, n_vars: int, nf: int, target_window: int, dropout: float):\n        super().__init__()\n        self.flatten = nn.Flatten(start_dim=-2)\n        self.linear = nn.Linear(nf, target_window)\n        self.dropout = nn.Dropout(dropout)\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        x = self.flatten(x)\n        return self.dropout(self.linear(x))\n\n\nclass PostprocessingSlot(nn.Module):\n    def __init__(self, task_name: str, enc_in: int, d_model: int,\n                 out_seg_num: int, seq_len: int, pred_len: int,\n                 num_class: int, dropout: float):\n        super().__init__()\n        self.task_name = task_name\n        self.seq_len = seq_len\n        self.pred_len = pred_len\n        self.head_nf = d_model * out_seg_num\n        if task_name in (\"imputation\", \"anomaly_detection\"):\n            self.head = FlattenHead(enc_in, self.head_nf, seq_len, dropout)\n        elif task_name == \"classification\":\n            self.flatten = nn.Flatten(start_dim=-2)\n            self.dropout = nn.Dropout(dropout)\n            self.projection = nn.Linear(self.head_nf * enc_in, num_class)\n\n    def forecast(self, decoder_output: torch.Tensor) -> torch.Tensor:\n        return decoder_output[:, -self.pred_len:, :]\n\n    def reconstruction(self, encoder_output: torch.Tensor) -> torch.Tensor:\n        # [B,D,S,d] -> [B,D,d,S] -> [B,D,d*S] -> [B,D,L] -> [B,L,D]\n        x = encoder_output.permute(0, 1, 3, 2)\n        x = self.head(x)\n        return x.permute(0, 2, 1)\n\n    def classification(self, encoder_output: torch.Tensor) -> torch.Tensor:\n        x = encoder_output.permute(0, 1, 3, 2)\n        x = self.flatten(x)\n        x = self.dropout(x)\n        x = x.reshape(x.shape[0], -1)\n        return self.projection(x)\n\n    def forward(self, value: torch.Tensor, task_name: Optional[str] = None) -> torch.Tensor:\n        task = task_name or self.task_name\n        if task in (\"long_term_forecast\", \"short_term_forecast\"):\n            return self.forecast(value)\n        if task in (\"imputation\", \"anomaly_detection\"):\n            return self.reconstruction(value)\n        if task == \"classification\":\n            return self.classification(value)\n        raise ValueError(\"unsupported task: \" + task)\n"
+    }
+  ],
+  "components": [
+    {
+      "name": "preprocessing",
+      "class_name": "PreprocessingSlot",
+      "dimension": "B=批大小，D=变量数，L=输入时间长度，L_pad=按12对齐后的输入长度",
+      "files": [
+        "crossformer_slots.py"
+      ],
+      "source_location": "Crossformer.py: Model.__init__、forecast、imputation、anomaly_detection、classification；Embed.py: PatchEmbedding.__init__/forward",
+      "input_spec": "x_enc: [B, seq_len, D]",
+      "output_spec": "补齐后的时序张量: [B, D, pad_in_len]，pad_in_len=ceil(seq_len/12)*12；右端使用ReplicationPad1d复制补齐",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "该组件执行输入布局转换 x_enc.permute(0, 2, 1)。",
+        "补齐操作不引入可训练参数，x_mark_enc不参与该组件。"
+      ],
+      "rationale": "保留原模型在分块前的变量优先布局转换和右端复制补齐语义，不增加归一化、趋势分解或时间标记融合。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "class_name": "EmbeddingTokenizationSlot",
+      "dimension": "S_in=输入片段数，d_model=隐藏维度，R=片段长度=12",
+      "files": [
+        "crossformer_slots.py"
+      ],
+      "source_location": "Embed.py: PatchEmbedding.__init__/forward、PositionalEmbedding；Crossformer.py: enc_value_embedding、enc_pos_embedding、pre_norm",
+      "input_spec": "补齐时序: [B, D, pad_in_len]",
+      "output_spec": "编码器输入: [B, D, S_in, d_model]，S_in=pad_in_len/12",
+      "weight_mapping": {
+        "enc_value_embedding.value_embedding.weight": "value_embedding.weight",
+        "enc_pos_embedding": "enc_pos_embedding",
+        "pre_norm.weight": "pre_norm.weight",
+        "pre_norm.bias": "pre_norm.bias"
+      },
+      "adapter_notes": [
+        "固定12点、步长12的非重叠分块。",
+        "片段正弦位置编码作为固定缓冲区保存，不参与训练。",
+        "enc_pos_embedding按[1,D,S_in,d_model]广播到批次和变量维度。",
+        "pre_norm在位置参数相加后执行。"
+      ],
+      "rationale": "将输入值片段线性投影为token，并保留原实现中的片段位置编码、可学习变量级位置参数和预归一化。"
+    },
+    {
+      "name": "encoder",
+      "class_name": "EncoderSlot",
+      "dimension": "S_l=第l尺度片段数，D=变量数，d_model=隐藏维度，factor=router数量",
+      "files": [
+        "crossformer_slots.py"
+      ],
+      "source_location": "Crossformer.py: encoder；Crossformer_EncDec.py: Encoder、scale_block、SegMerging；SelfAttention_Family.py: TwoStageAttentionLayer、AttentionLayer、FullAttention",
+      "input_spec": "编码器token: [B, D, S_in, d_model]",
+      "output_spec": "多尺度列表 enc_out: [enc_out_0, ..., enc_out_{e_layers}]；enc_out_0为编码器输入，后续元素为各尺度块输出",
+      "weight_mapping": {
+        "encoder.encode_blocks.0.merge_layer.norm.weight": "encode_blocks.0.merge_layer.norm.weight",
+        "encoder.encode_blocks.0.merge_layer.norm.bias": "encode_blocks.0.merge_layer.norm.bias",
+        "encoder.encode_blocks.0.merge_layer.linear_trans.weight": "encode_blocks.0.merge_layer.linear_trans.weight",
+        "encoder.encode_blocks.0.merge_layer.linear_trans.bias": "encode_blocks.0.merge_layer.linear_trans.bias",
+        "encoder.encode_blocks.0.layer.time_attention.query_projection.weight": "encode_blocks.0.layer.time_attention.query_projection.weight",
+        "encoder.encode_blocks.0.layer.time_attention.query_projection.bias": "encode_blocks.0.layer.time_attention.query_projection.bias",
+        "encoder.encode_blocks.0.layer.time_attention.key_projection.weight": "encode_blocks.0.layer.time_attention.key_projection.weight",
+        "encoder.encode_blocks.0.layer.time_attention.key_projection.bias": "encode_blocks.0.layer.time_attention.key_projection.bias",
+        "encoder.encode_blocks.0.layer.time_attention.value_projection.weight": "encode_blocks.0.layer.time_attention.value_projection.weight",
+        "encoder.encode_blocks.0.layer.time_attention.value_projection.bias": "encode_blocks.0.layer.time_attention.value_projection.bias",
+        "encoder.encode_blocks.0.layer.time_attention.out_projection.weight": "encode_blocks.0.layer.time_attention.out_projection.weight",
+        "encoder.encode_blocks.0.layer.time_attention.out_projection.bias": "encode_blocks.0.layer.time_attention.out_projection.bias",
+        "encoder.encode_blocks.0.layer.dim_sender.query_projection.weight": "encode_blocks.0.layer.dim_sender.query_projection.weight",
+        "encoder.encode_blocks.0.layer.dim_sender.query_projection.bias": "encode_blocks.0.layer.dim_sender.query_projection.bias",
+        "encoder.encode_blocks.0.layer.dim_sender.key_projection.weight": "encode_blocks.0.layer.dim_sender.key_projection.weight",
+        "encoder.encode_blocks.0.layer.dim_sender.key_projection.bias": "encode_blocks.0.layer.dim_sender.key_projection.bias",
+        "encoder.encode_blocks.0.layer.dim_sender.value_projection.weight": "encode_blocks.0.layer.dim_sender.value_projection.weight",
+        "encoder.encode_blocks.0.layer.dim_sender.value_projection.bias": "encode_blocks.0.layer.dim_sender.value_projection.bias",
+        "encoder.encode_blocks.0.layer.dim_sender.out_projection.weight": "encode_blocks.0.layer.dim_sender.out_projection.weight",
+        "encoder.encode_blocks.0.layer.dim_sender.out_projection.bias": "encode_blocks.0.layer.dim_sender.out_projection.bias",
+        "encoder.encode_blocks.0.layer.dim_receiver.query_projection.weight": "encode_blocks.0.layer.dim_receiver.query_projection.weight",
+        "encoder.encode_blocks.0.layer.dim_receiver.query_projection.bias": "encode_blocks.0.layer.dim_receiver.query_projection.bias",
+        "encoder.encode_blocks.0.layer.dim_receiver.key_projection.weight": "encode_blocks.0.layer.dim_receiver.key_projection.weight",
+        "encoder.encode_blocks.0.layer.dim_receiver.key_projection.bias": "encode_blocks.0.layer.dim_receiver.key_projection.bias",
+        "encoder.encode_blocks.0.layer.dim_receiver.value_projection.weight": "encode_blocks.0.layer.dim_receiver.value_projection.weight",
+        "encoder.encode_blocks.0.layer.dim_receiver.value_projection.bias": "encode_blocks.0.layer.dim_receiver.value_projection.bias",
+        "encoder.encode_blocks.0.layer.dim_receiver.out_projection.weight": "encode_blocks.0.layer.dim_receiver.out_projection.weight",
+        "encoder.encode_blocks.0.layer.dim_receiver.out_projection.bias": "encode_blocks.0.layer.dim_receiver.out_projection.bias",
+        "encoder.encode_blocks.0.layer.router": "encode_blocks.0.layer.router",
+        "encoder.encode_blocks.0.layer.MLP1.0.weight": "encode_blocks.0.layer.MLP1.0.weight",
+        "encoder.encode_blocks.0.layer.MLP1.0.bias": "encode_blocks.0.layer.MLP1.0.bias",
+        "encoder.encode_blocks.0.layer.MLP1.2.weight": "encode_blocks.0.layer.MLP1.2.weight",
+        "encoder.encode_blocks.0.layer.MLP1.2.bias": "encode_blocks.0.layer.MLP1.2.bias",
+        "encoder.encode_blocks.0.layer.MLP2.0.weight": "encode_blocks.0.layer.MLP2.0.weight",
+        "encoder.encode_blocks.0.layer.MLP2.0.bias": "encode_blocks.0.layer.MLP2.0.bias",
+        "encoder.encode_blocks.0.layer.MLP2.2.weight": "encode_blocks.0.layer.MLP2.2.weight",
+        "encoder.encode_blocks.0.layer.MLP2.2.bias": "encode_blocks.0.layer.MLP2.2.bias",
+        "encoder.encode_blocks.0.layer.norm1.weight": "encode_blocks.0.layer.norm1.weight",
+        "encoder.encode_blocks.0.layer.norm1.bias": "encode_blocks.0.layer.norm1.bias",
+        "encoder.encode_blocks.0.layer.norm2.weight": "encode_blocks.0.layer.norm2.weight",
+        "encoder.encode_blocks.0.layer.norm2.bias": "encode_blocks.0.layer.norm2.bias",
+        "encoder.encode_blocks.0.layer.norm3.weight": "encode_blocks.0.layer.norm3.weight",
+        "encoder.encode_blocks.0.layer.norm3.bias": "encode_blocks.0.layer.norm3.bias",
+        "encoder.encode_blocks.0.layer.norm4.weight": "encode_blocks.0.layer.norm4.weight",
+        "encoder.encode_blocks.0.layer.norm4.bias": "encode_blocks.0.layer.norm4.bias",
+        "encoder.encode_blocks.1.merge_layer.norm.weight": "encode_blocks.1.merge_layer.norm.weight",
+        "encoder.encode_blocks.1.merge_layer.norm.bias": "encode_blocks.1.merge_layer.norm.bias",
+        "encoder.encode_blocks.1.merge_layer.linear_trans.weight": "encode_blocks.1.merge_layer.linear_trans.weight",
+        "encoder.encode_blocks.1.merge_layer.linear_trans.bias": "encode_blocks.1.merge_layer.linear_trans.bias",
+        "encoder.encode_blocks.1.layer.time_attention.query_projection.weight": "encode_blocks.1.layer.time_attention.query_projection.weight",
+        "encoder.encode_blocks.1.layer.time_attention.query_projection.bias": "encode_blocks.1.layer.time_attention.query_projection.bias",
+        "encoder.encode_blocks.1.layer.time_attention.key_projection.weight": "encode_blocks.1.layer.time_attention.key_projection.weight",
+        "encoder.encode_blocks.1.layer.time_attention.key_projection.bias": "encode_blocks.1.layer.time_attention.key_projection.bias",
+        "encoder.encode_blocks.1.layer.time_attention.value_projection.weight": "encode_blocks.1.layer.time_attention.value_projection.weight",
+        "encoder.encode_blocks.1.layer.time_attention.value_projection.bias": "encode_blocks.1.layer.time_attention.value_projection.bias",
+        "encoder.encode_blocks.1.layer.time_attention.out_projection.weight": "encode_blocks.1.layer.time_attention.out_projection.weight",
+        "encoder.encode_blocks.1.layer.time_attention.out_projection.bias": "encode_blocks.1.layer.time_attention.out_projection.bias",
+        "encoder.encode_blocks.1.layer.dim_sender.query_projection.weight": "encode_blocks.1.layer.dim_sender.query_projection.weight",
+        "encoder.encode_blocks.1.layer.dim_sender.query_projection.bias": "encode_blocks.1.layer.dim_sender.query_projection.bias",
+        "encoder.encode_blocks.1.layer.dim_sender.key_projection.weight": "encode_blocks.1.layer.dim_sender.key_projection.weight",
+        "encoder.encode_blocks.1.layer.dim_sender.key_projection.bias": "encode_blocks.1.layer.dim_sender.key_projection.bias",
+        "encoder.encode_blocks.1.layer.dim_sender.value_projection.weight": "encode_blocks.1.layer.dim_sender.value_projection.weight",
+        "encoder.encode_blocks.1.layer.dim_sender.value_projection.bias": "encode_blocks.1.layer.dim_sender.value_projection.bias",
+        "encoder.encode_blocks.1.layer.dim_sender.out_projection.weight": "encode_blocks.1.layer.dim_sender.out_projection.weight",
+        "encoder.encode_blocks.1.layer.dim_sender.out_projection.bias": "encode_blocks.1.layer.dim_sender.out_projection.bias",
+        "encoder.encode_blocks.1.layer.dim_receiver.query_projection.weight": "encode_blocks.1.layer.dim_receiver.query_projection.weight",
+        "encoder.encode_blocks.1.layer.dim_receiver.query_projection.bias": "encode_blocks.1.layer.dim_receiver.query_projection.bias",
+        "encoder.encode_blocks.1.layer.dim_receiver.key_projection.weight": "encode_blocks.1.layer.dim_receiver.key_projection.weight",
+        "encoder.encode_blocks.1.layer.dim_receiver.key_projection.bias": "encode_blocks.1.layer.dim_receiver.key_projection.bias",
+        "encoder.encode_blocks.1.layer.dim_receiver.value_projection.weight": "encode_blocks.1.layer.dim_receiver.value_projection.weight",
+        "encoder.encode_blocks.1.layer.dim_receiver.value_projection.bias": "encode_blocks.1.layer.dim_receiver.value_projection.bias",
+        "encoder.encode_blocks.1.layer.dim_receiver.out_projection.weight": "encode_blocks.1.layer.dim_receiver.out_projection.weight",
+        "encoder.encode_blocks.1.layer.dim_receiver.out_projection.bias": "encode_blocks.1.layer.dim_receiver.out_projection.bias",
+        "encoder.encode_blocks.1.layer.router": "encode_blocks.1.layer.router",
+        "encoder.encode_blocks.1.layer.MLP1.0.weight": "encode_blocks.1.layer.MLP1.0.weight",
+        "encoder.encode_blocks.1.layer.MLP1.0.bias": "encode_blocks.1.layer.MLP1.0.bias",
+        "encoder.encode_blocks.1.layer.MLP1.2.weight": "encode_blocks.1.layer.MLP1.2.weight",
+        "encoder.encode_blocks.1.layer.MLP1.2.bias": "encode_blocks.1.layer.MLP1.2.bias",
+        "encoder.encode_blocks.1.layer.MLP2.0.weight": "encode_blocks.1.layer.MLP2.0.weight",
+        "encoder.encode_blocks.1.layer.MLP2.0.bias": "encode_blocks.1.layer.MLP2.0.bias",
+        "encoder.encode_blocks.1.layer.MLP2.2.weight": "encode_blocks.1.layer.MLP2.2.weight",
+        "encoder.encode_blocks.1.layer.MLP2.2.bias": "encode_blocks.1.layer.MLP2.2.bias",
+        "encoder.encode_blocks.1.layer.norm1.weight": "encode_blocks.1.layer.norm1.weight",
+        "encoder.encode_blocks.1.layer.norm1.bias": "encode_blocks.1.layer.norm1.bias",
+        "encoder.encode_blocks.1.layer.norm2.weight": "encode_blocks.1.layer.norm2.weight",
+        "encoder.encode_blocks.1.layer.norm2.bias": "encode_blocks.1.layer.norm2.bias",
+        "encoder.encode_blocks.1.layer.norm3.weight": "encode_blocks.1.layer.norm3.weight",
+        "encoder.encode_blocks.1.layer.norm3.bias": "encode_blocks.1.layer.norm3.bias",
+        "encoder.encode_blocks.1.layer.norm4.weight": "encode_blocks.1.layer.norm4.weight",
+        "encoder.encode_blocks.1.layer.norm4.bias": "encode_blocks.1.layer.norm4.bias"
+      },
+      "adapter_notes": [
+        "首尺度块保持时间分辨率，后续尺度块先执行SegMerging再执行TSA。",
+        "TSA内部包含时间注意力残差、router跨变量汇聚/分发残差以及两个MLP残差分支。",
+        "原模型中各尺度块的参数命名按scale_block、encode_layers及attention子模块展开；当前文件将单层scale_block内部命名为layer。"
+      ],
+      "rationale": "以多尺度片段合并和两阶段注意力实现编码器，不拆分为额外叶子组件。"
+    },
+    {
+      "name": "decoder",
+      "class_name": "DecoderSlot",
+      "dimension": "S_out=输出片段数，D=变量数，d_model=隐藏维度，R=片段长度=12",
+      "files": [
+        "crossformer_slots.py"
+      ],
+      "source_location": "Crossformer.py: dec_pos_embedding、decoder、forecast；Crossformer_EncDec.py: Decoder、DecoderLayer；SelfAttention_Family.py: TwoStageAttentionLayer、AttentionLayer、FullAttention",
+      "input_spec": "encoder_outputs: List[Tensor]，每项形状为[B,D,S_i,d_model]；第一项为编码器输入，后续项为尺度块输出",
+      "output_spec": "未裁剪预测: [B, S_out*12, D]，S_out=ceil(pred_len/12)",
+      "weight_mapping": {
+        "dec_pos_embedding": "dec_pos_embedding",
+        "decoder.decode_layers.0.self_attention.time_attention.query_projection.weight": "decode_layers.0.self_attention.time_attention.query_projection.weight",
+        "decoder.decode_layers.0.self_attention.time_attention.query_projection.bias": "decode_layers.0.self_attention.time_attention.query_projection.bias",
+        "decoder.decode_layers.0.self_attention.time_attention.key_projection.weight": "decode_layers.0.self_attention.time_attention.key_projection.weight",
+        "decoder.decode_layers.0.self_attention.time_attention.key_projection.bias": "decode_layers.0.self_attention.time_attention.key_projection.bias",
+        "decoder.decode_layers.0.self_attention.time_attention.value_projection.weight": "decode_layers.0.self_attention.time_attention.value_projection.weight",
+        "decoder.decode_layers.0.self_attention.time_attention.value_projection.bias": "decode_layers.0.self_attention.time_attention.value_projection.bias",
+        "decoder.decode_layers.0.self_attention.time_attention.out_projection.weight": "decode_layers.0.self_attention.time_attention.out_projection.weight",
+        "decoder.decode_layers.0.self_attention.time_attention.out_projection.bias": "decode_layers.0.self_attention.time_attention.out_projection.bias",
+        "decoder.decode_layers.0.self_attention.dim_sender.query_projection.weight": "decode_layers.0.self_attention.dim_sender.query_projection.weight",
+        "decoder.decode_layers.0.self_attention.dim_sender.query_projection.bias": "decode_layers.0.self_attention.dim_sender.query_projection.bias",
+        "decoder.decode_layers.0.self_attention.dim_sender.key_projection.weight": "decode_layers.0.self_attention.dim_sender.key_projection.weight",
+        "decoder.decode_layers.0.self_attention.dim_sender.key_projection.bias": "decode_layers.0.self_attention.dim_sender.key_projection.bias",
+        "decoder.decode_layers.0.self_attention.dim_sender.value_projection.weight": "decode_layers.0.self_attention.dim_sender.value_projection.weight",
+        "decoder.decode_layers.0.self_attention.dim_sender.value_projection.bias": "decode_layers.0.self_attention.dim_sender.value_projection.bias",
+        "decoder.decode_layers.0.self_attention.dim_sender.out_projection.weight": "decode_layers.0.self_attention.dim_sender.out_projection.weight",
+        "decoder.decode_layers.0.self_attention.dim_sender.out_projection.bias": "decode_layers.0.self_attention.dim_sender.out_projection.bias",
+        "decoder.decode_layers.0.self_attention.dim_receiver.query_projection.weight": "decode_layers.0.self_attention.dim_receiver.query_projection.weight",
+        "decoder.decode_layers.0.self_attention.dim_receiver.query_projection.bias": "decode_layers.0.self_attention.dim_receiver.query_projection.bias",
+        "decoder.decode_layers.0.self_attention.dim_receiver.key_projection.weight": "decode_layers.0.self_attention.dim_receiver.key_projection.weight",
+        "decoder.decode_layers.0.self_attention.dim_receiver.key_projection.bias": "decode_layers.0.self_attention.dim_receiver.key_projection.bias",
+        "decoder.decode_layers.0.self_attention.dim_receiver.value_projection.weight": "decode_layers.0.self_attention.dim_receiver.value_projection.weight",
+        "decoder.decode_layers.0.self_attention.dim_receiver.value_projection.bias": "decode_layers.0.self_attention.dim_receiver.value_projection.bias",
+        "decoder.decode_layers.0.self_attention.dim_receiver.out_projection.weight": "decode_layers.0.self_attention.dim_receiver.out_projection.weight",
+        "decoder.decode_layers.0.self_attention.dim_receiver.out_projection.bias": "decode_layers.0.self_attention.dim_receiver.out_projection.bias",
+        "decoder.decode_layers.0.self_attention.router": "decode_layers.0.self_attention.router",
+        "decoder.decode_layers.0.self_attention.MLP1.0.weight": "decode_layers.0.self_attention.MLP1.0.weight",
+        "decoder.decode_layers.0.self_attention.MLP1.0.bias": "decode_layers.0.self_attention.MLP1.0.bias",
+        "decoder.decode_layers.0.self_attention.MLP1.2.weight": "decode_layers.0.self_attention.MLP1.2.weight",
+        "decoder.decode_layers.0.self_attention.MLP1.2.bias": "decode_layers.0.self_attention.MLP1.2.bias",
+        "decoder.decode_layers.0.self_attention.MLP2.0.weight": "decode_layers.0.self_attention.MLP2.0.weight",
+        "decoder.decode_layers.0.self_attention.MLP2.0.bias": "decode_layers.0.self_attention.MLP2.0.bias",
+        "decoder.decode_layers.0.self_attention.MLP2.2.weight": "decode_layers.0.self_attention.MLP2.2.weight",
+        "decoder.decode_layers.0.self_attention.MLP2.2.bias": "decode_layers.0.self_attention.MLP2.2.bias",
+        "decoder.decode_layers.0.self_attention.norm1.weight": "decode_layers.0.self_attention.norm1.weight",
+        "decoder.decode_layers.0.self_attention.norm1.bias": "decode_layers.0.self_attention.norm1.bias",
+        "decoder.decode_layers.0.self_attention.norm2.weight": "decode_layers.0.self_attention.norm2.weight",
+        "decoder.decode_layers.0.self_attention.norm2.bias": "decode_layers.0.self_attention.norm2.bias",
+        "decoder.decode_layers.0.self_attention.norm3.weight": "decode_layers.0.self_attention.norm3.weight",
+        "decoder.decode_layers.0.self_attention.norm3.bias": "decode_layers.0.self_attention.norm3.bias",
+        "decoder.decode_layers.0.self_attention.norm4.weight": "decode_layers.0.self_attention.norm4.weight",
+        "decoder.decode_layers.0.self_attention.norm4.bias": "decode_layers.0.self_attention.norm4.bias",
+        "decoder.decode_layers.0.cross_attention.query_projection.weight": "decode_layers.0.cross_attention.query_projection.weight",
+        "decoder.decode_layers.0.cross_attention.query_projection.bias": "decode_layers.0.cross_attention.query_projection.bias",
+        "decoder.decode_layers.0.cross_attention.key_projection.weight": "decode_layers.0.cross_attention.key_projection.weight",
+        "decoder.decode_layers.0.cross_attention.key_projection.bias": "decode_layers.0.cross_attention.key_projection.bias",
+        "decoder.decode_layers.0.cross_attention.value_projection.weight": "decode_layers.0.cross_attention.value_projection.weight",
+        "decoder.decode_layers.0.cross_attention.value_projection.bias": "decode_layers.0.cross_attention.value_projection.bias",
+        "decoder.decode_layers.0.cross_attention.out_projection.weight": "decode_layers.0.cross_attention.out_projection.weight",
+        "decoder.decode_layers.0.cross_attention.out_projection.bias": "decode_layers.0.cross_attention.out_projection.bias",
+        "decoder.decode_layers.0.norm1.weight": "decode_layers.0.norm1.weight",
+        "decoder.decode_layers.0.norm1.bias": "decode_layers.0.norm1.bias",
+        "decoder.decode_layers.0.norm2.weight": "decode_layers.0.norm2.weight",
+        "decoder.decode_layers.0.norm2.bias": "decode_layers.0.norm2.bias",
+        "decoder.decode_layers.0.MLP1.0.weight": "decode_layers.0.MLP1.0.weight",
+        "decoder.decode_layers.0.MLP1.0.bias": "decode_layers.0.MLP1.0.bias",
+        "decoder.decode_layers.0.MLP1.2.weight": "decode_layers.0.MLP1.2.weight",
+        "decoder.decode_layers.0.MLP1.2.bias": "decode_layers.0.MLP1.2.bias",
+        "decoder.decode_layers.0.linear_pred.weight": "decode_layers.0.linear_pred.weight",
+        "decoder.decode_layers.0.linear_pred.bias": "decode_layers.0.linear_pred.bias"
+      },
+      "adapter_notes": [
+        "Decoder内部从dec_pos_embedding生成[B,D,S_out,d_model]查询，不需要外部传入x_dec。",
+        "第i个DecoderLayer使用encoder_outputs[i]作为交叉注意键值。",
+        "自注意力使用两阶段注意力；交叉注意力为完整双向注意力。",
+        "各解码层的linear_pred结果采用并联相加，而不是串接替换。"
+      ],
+      "rationale": "保留原模型预测分支的显式多尺度解码路径。对插补、异常检测和分类任务，该组件在装配层被跳过，不以其他输出头替代。"
+    },
+    {
+      "name": "postprocessing",
+      "class_name": "PostprocessingSlot",
+      "dimension": "预测输出长度为pred_len，插补和异常检测输出长度为seq_len，分类输出维度为num_class",
+      "files": [
+        "crossformer_slots.py"
+      ],
+      "source_location": "Crossformer.py: head、flatten、dropout、projection、forecast、imputation、anomaly_detection、classification、forward；models.PatchTST.py: FlattenHead",
+      "input_spec": "预测任务接收decoder输出[B,pad_out_len,D]；插补和异常检测接收enc_out[-1]即[B,D,out_seg_num,d_model]；分类接收enc_out[-1]即[B,D,out_seg_num,d_model]",
+      "output_spec": "长短期预测[B,pred_len,D]；插补[B,seq_len,D]；异常检测[B,seq_len,D]；分类[B,num_class]",
+      "weight_mapping": {
+        "head.flatten.linear.weight": "head.linear.weight",
+        "head.flatten.linear.bias": "head.linear.bias",
+        "projection.weight": "projection.weight",
+        "projection.bias": "projection.bias"
+      },
+      "adapter_notes": [
+        "预测分支直接裁剪decoder结果的最后pred_len个时间点。",
+        "插补和异常检测分支使用FlattenHead，先将[B,D,S,d]重排为[B,D,d,S]，展平后映射到seq_len，再恢复为[B,L,D]。",
+        "分类分支将[B,D,S,d]重排为[B,D,d,S]、展平、Dropout并投影到num_class。",
+        "x_mark_enc、x_mark_dec和mask在原始主路径中不产生额外后处理。"
+      ],
+      "rationale": "统一承载任务专用输出头、最终重排和长度裁剪；不引入反归一化、趋势恢复或其他额外后处理。"
+    }
+  ],
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc: [B, seq_len, D]",
+      "output": "x_padded: [B, D, pad_in_len]",
+      "adapter_note": "执行x_enc.permute(0, 2, 1)，然后使用ReplicationPad1d在时间轴右端复制补齐。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_padded: [B, D, pad_in_len]",
+      "output": "encoder_input: [B, D, S_in, d_model]",
+      "adapter_note": "执行12点无重叠分块、Linear投影、固定正弦位置编码、enc_pos_embedding广播相加和pre_norm。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_input: [B, D, S_in, d_model]",
+      "output": "enc_out: List[Tensor]，长度e_layers+1",
+      "adapter_note": "enc_out[0]保留编码器输入；enc_out[1:]为各尺度块输出。首块直接执行TSA，后续块先SegMerging再执行TSA。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "enc_out: List[Tensor]，长度e_layers+1",
+      "output": "decoder_output: [B, pad_out_len, D]",
+      "adapter_note": "仅long_term_forecast和short_term_forecast执行。Decoder内部复制dec_pos_embedding形成查询，各层分别使用enc_out[i]进行交叉注意，各层linear_pred结果并联相加。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "无",
+      "output": "无",
+      "adapter_note": "imputation、anomaly_detection和classification分支为明确no_op：不调用Decoder，不生成decoder_output，也不把后处理头伪装成decoder。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "decoder_output: [B, pad_out_len, D]（预测任务）或enc_out[-1]: [B,D,out_seg_num,d_model]（非预测任务）",
+      "output": "模型任务输出",
+      "adapter_note": "预测任务裁剪为最后pred_len个点；插补和异常检测使用FlattenHead；分类使用flatten、Dropout和Linear投影。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "无",
+      "output": "无",
+      "adapter_note": "若task_name不属于long_term_forecast、short_term_forecast、imputation、anomaly_detection或classification，原始模型返回None；当前组件显式抛出ValueError，以避免静默产生错误输出。"
+    }
+  ],
+  "notes": "实现保持CROSSFORMER原主链路语义：输入仅消费x_enc，预测查询由dec_pos_embedding生成，x_mark_enc、x_mark_dec、x_dec和mask不被强行接入。preprocessing和embedding_tokenization中的时间补齐、位置编码与归一化顺序均按源码保留。encoder和decoder中的两阶段注意力均使用时间注意力残差、router跨变量汇聚/分发残差和MLP残差。decoder只适用于预测任务，其他三个任务在装配时明确跳过该槽位。由于给定的models.PatchTST.py源码未展开，FlattenHead按其可见接口和CROSSFORMER调用方式实现为展平加线性投影；该实现的权重应从原始模型head的state_dict进一步核对。"
+}

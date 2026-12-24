@@ -1,0 +1,168 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "d_model -> enc_in; channel-wise temporal normalization",
+      "source_location": "PatchTSTBackbone.forward: self.input_proj(x), self.revin_layer(x, mode='norm'); RevIN._get_statistics, RevIN._normalize",
+      "input_spec": "x: (B, L, d_model)",
+      "output_spec": "x_norm: (B, L, enc_in); RevIN statistics mean/std: (B, 1, enc_in)",
+      "weight_source": [
+        "input_proj: nn.Linear(d_model, enc_in), learned weights and bias",
+        "revin_layer.affine_weight: learned shape (enc_in,)",
+        "revin_layer.affine_bias: learned shape (enc_in,)"
+      ],
+      "rationale": "输入投影把骨干网络输入从 d_model 对齐到实际时间序列通道数 enc_in；随后按样本和通道执行 RevIN 归一化，为分块编码提供尺度稳定的通道序列。两项操作共同构成输入端预处理，不额外拆分粗粒度槽位。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "patch_len -> d_model tokens with d_model positional encoding",
+      "source_location": "PatchEmbedding.forward; PositionalEncoding.forward; PatchTSTBackbone.forward: self.patch_embedding(x), reshape, self.pos_encoding(x)",
+      "input_spec": "x_norm: (B, L, enc_in), internally transposed to (B, enc_in, L)",
+      "output_spec": "tokens: (B * enc_in, patch_num, d_model), where patch_num is computed from padded sequence length, patch_len, and stride",
+      "weight_source": [
+        "patch_embedding.value_embedding: nn.Linear(patch_len, d_model), learned weights and bias",
+        "pos_encoding.pe: learned parameter of shape (1, max_len, d_model)"
+      ],
+      "rationale": "归一化序列先被切成重叠 patch，并通过线性层映射为 token；随后各通道的 token 序列添加可学习位置编码。Patch 嵌入与位置编码共同完成 token 化，不需要按 patch 操作继续细分。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "d_model -> d_model",
+      "source_location": "EncoderLayer; PatchTSTBackbone.forward: self.encoder_layers loop",
+      "input_spec": "tokens: (B * enc_in, patch_num, d_model), with optional attention mask",
+      "output_spec": "encoded_tokens: (B * enc_in, patch_num, d_model)",
+      "weight_source": [
+        "encoder_layers[*].self_attn: nn.MultiheadAttention projection weights, in/out projection weights and bias",
+        "encoder_layers[*].norm1: LayerNorm learned scale and bias",
+        "encoder_layers[*].norm2: LayerNorm learned scale and bias",
+        "encoder_layers[*].ff.0: nn.Linear(d_model, d_ff), learned weights and bias",
+        "encoder_layers[*].ff.3: nn.Linear(d_ff, d_model), learned weights and bias"
+      ],
+      "rationale": "每个样本的每个变量被折叠到 batch 维并由共享 Transformer encoder 独立建模。EncoderLayer 内部包含自注意力残差分支和前馈网络残差分支，因此整个 encoder 作为单一固定槽位组件保留。"
+    },
+    {
+      "name": "decoder_no_op",
+      "dimension": "none",
+      "source_location": "PatchTSTBackbone.forward; no decoder module or autoregressive decoding loop exists",
+      "input_spec": "not applicable",
+      "output_spec": "not applicable",
+      "weight_source": [],
+      "rationale": "源码不存在独立 decoder。编码后的 patch 表示直接进入 FlattenHead 一次映射出全部预测步，因此 decoder 槽位明确为 no_op，不能用预测头冒充解码器。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "d_model * patch_num -> pred_len; output (B, pred_len, enc_in)",
+      "source_location": "FlattenHead; PatchTSTBackbone.forward: dynamic self.head creation, self.head(x), permute, self.revin_layer(x, mode='denorm')",
+      "input_spec": "encoded_tokens: (B * enc_in, patch_num, d_model), restored to (B, enc_in, patch_num, d_model)",
+      "output_spec": "prediction: (B, pred_len, enc_in) in the original time-series scale",
+      "weight_source": [
+        "head.linear: nn.Linear(d_model * patch_num, pred_len), learned weights and bias when individual=False",
+        "head.linears[i]: per-variable nn.Linear(d_model * patch_num, pred_len), learned weights and bias when individual=True",
+        "revin_layer.affine_weight and revin_layer.affine_bias: learned parameters reused for inverse affine transformation"
+      ],
+      "rationale": "后处理槽位统一包含直接多步预测头、预测轴重排以及使用保存统计量的 RevIN 反归一化。预测头是编码器后的输出映射而非 decoder。默认 individual=False 时所有变量共享线性头；individual=True 时使用逐变量线性头。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "input_channel_projection",
+      "disposition": "merge_into",
+      "target": "preprocessing",
+      "reason": "它是进入 RevIN 和分块之前的必要通道维度对齐操作，应并入统一的输入预处理组件。"
+    },
+    {
+      "name": "reversible_instance_normalization",
+      "disposition": "merge_into",
+      "target": "preprocessing",
+      "reason": "正向实例归一化属于输入端预处理，并产生供后处理复用的统计量。"
+    },
+    {
+      "name": "patch_embedding",
+      "disposition": "merge_into",
+      "target": "embedding_tokenization",
+      "reason": "线性 patch 投影是时间序列 token 化过程的核心组成部分。"
+    },
+    {
+      "name": "learnable_positional_encoding",
+      "disposition": "merge_into",
+      "target": "embedding_tokenization",
+      "reason": "位置编码直接作用于 patch token，应与 patch 嵌入作为一个粗粒度 token 化组件。"
+    },
+    {
+      "name": "channel_independent_transformer_encoder",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "通道折叠后的 Transformer encoder 构成唯一实际编码阶段，其内部残差结构由 encoder 组件统一描述。"
+    },
+    {
+      "name": "no_op",
+      "disposition": "reject_glue",
+      "target": "decoder_no_op",
+      "reason": "拒绝将任何预测或后处理模块包装成 decoder；源码确实没有显式解码阶段，decoder 槽位保持 no_op。"
+    },
+    {
+      "name": "flatten_prediction_head",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "该头直接输出完整预测窗口，是编码后的输出映射，而不是自回归或序列解码器。"
+    },
+    {
+      "name": "inverse_reversible_instance_normalization",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "逆 RevIN 用于恢复预测的原始尺度，应与预测头和输出 reshape 一起归入后处理。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "external input x: (B, L, d_model)",
+      "output_to": "preprocessing.x_norm: (B, L, enc_in)",
+      "note": "先执行 input_proj 将 d_model 投影到 enc_in；若 revin=True，则沿时间维计算每个样本、每个通道的 mean/std，执行仿射实例归一化并保存统计量。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing.x_norm: (B, L, enc_in)",
+      "output_to": "embedding_tokenization.tokens: (B * enc_in, patch_num, d_model)",
+      "note": "先将序列 permute 为 (B, enc_in, L)，按需 replicate padding 后切分 patch 并做线性投影；再把 batch 与变量维合并，并添加可学习位置编码。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization.tokens: (B * enc_in, patch_num, d_model)",
+      "output_to": "encoder.encoded_tokens: (B * enc_in, patch_num, d_model)",
+      "note": "按层执行 Transformer encoder。每层的主分支为多头自注意力，随后与输入构成残差分支并经 LayerNorm；再执行前馈网络并构成第二条残差分支，经 LayerNorm 后输出。attn_mask 若提供则传给各层自注意力。"
+    },
+    {
+      "order": 4,
+      "component": "decoder_no_op",
+      "input_from": "none",
+      "output_to": "none",
+      "note": "不存在 decoder、自回归步骤或中间解码状态；编码结果直接进入预测头。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "encoder.encoded_tokens: (B * enc_in, patch_num, d_model)",
+      "output_to": "final prediction: (B, pred_len, enc_in)",
+      "note": "先将编码结果恢复为 (B, enc_in, patch_num, d_model)，条件创建或复用 FlattenHead，再将每个变量的全部 patch 表示展平并线性映射到 pred_len；随后 permute 为 (B, pred_len, enc_in)。若 revin=True，最后使用已保存的 mean/std 和仿射参数执行 denorm。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "explicit_decoder",
+      "reason": "源码中没有 decoder 模块或解码循环；不能为了填满结构而把 FlattenHead 解释为 decoder。"
+    },
+    {
+      "name": "decoder_as_prediction_head_substitution",
+      "reason": "预测头在 encoder 之后直接生成完整未来序列，属于 postprocessing，不具有 decoder 的状态更新或逐步生成机制。"
+    },
+    {
+      "name": "standalone_output_permutation_component",
+      "reason": "输出 permute 只是 postprocessing 中恢复 (B, pred_len, enc_in) 的形状接线，不值得占用独立固定槽位。"
+    }
+  ],
+  "summary": "规划为五个固定槽位各保留一个粗粒度组件：preprocessing 合并输入通道投影与正向 RevIN；embedding_tokenization 合并 patch 线性嵌入与可学习位置编码；encoder 使用通道独立 Transformer，并保留自注意力和前馈网络两条残差分支；decoder 明确为 no_op；postprocessing 合并 FlattenHead、输出重排与逆向 RevIN。主接线为输入投影与归一化、patch token 化、Transformer 编码、直接多步预测、恢复原始尺度。"
+}

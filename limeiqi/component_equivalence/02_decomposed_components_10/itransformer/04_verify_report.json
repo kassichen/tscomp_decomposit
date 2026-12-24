@@ -1,0 +1,253 @@
+{
+  "model_key": "itransformer",
+  "model": "ITRANSFORMER",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\itransformer_20261218_173104",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 38,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 38,
+    "mapped_component_tensors": 38,
+    "unmapped_component_tensors": 0
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "PreprocessingComponent",
+      "dimension": "归一化沿时间维 L 独立作用于每个变量 N；主张量保持 [B, L, N]，并旁路导出 means/stdev [B, 1, N]",
+      "files": [
+        "components/preprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "EmbeddingTokenizationComponent",
+      "dimension": "输入时间维 [B, L, N] 被置换为 [B, N, L]；每个变量整条序列经线性投影形成一个 d_model token；输出 token 数为 N",
+      "files": [
+        "components/embedding_tokenization.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 2,
+        "mapped_params": 2,
+        "declared_entries": 2,
+        "declared_missing": [
+          "enc_embedding.value_embedding.weight<-embedding_tokenization.value_embedding.weight",
+          "enc_embedding.value_embedding.bias<-embedding_tokenization.value_embedding.bias"
+        ],
+        "fallback_used": [
+          "value_embedding.weight<-enc_embedding.value_embedding.weight",
+          "value_embedding.bias<-enc_embedding.value_embedding.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "EncoderComponent",
+      "dimension": "变量 token 序列 [B, N, d_model]；多头非因果自注意力，缩放为 1/sqrt(d_model // n_heads)",
+      "files": [
+        "components/encoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 34,
+        "mapped_params": 34,
+        "declared_entries": 18,
+        "declared_missing": [
+          "encoder.norm.weight<-encoder.norm.weight",
+          "encoder.norm.bias<-encoder.norm.bias"
+        ],
+        "fallback_used": [
+          "layers.0.attention.query_projection.weight~=encoder.attn_layers.0.attention.query_projection.weight",
+          "layers.0.attention.query_projection.bias~=encoder.attn_layers.0.attention.query_projection.bias",
+          "layers.0.attention.key_projection.weight~=encoder.attn_layers.0.attention.key_projection.weight",
+          "layers.0.attention.key_projection.bias~=encoder.attn_layers.0.attention.key_projection.bias",
+          "layers.0.attention.value_projection.weight~=encoder.attn_layers.0.attention.value_projection.weight",
+          "layers.0.attention.value_projection.bias~=encoder.attn_layers.0.attention.value_projection.bias",
+          "layers.0.attention.out_projection.weight~=encoder.attn_layers.0.attention.out_projection.weight",
+          "layers.0.attention.out_projection.bias~=encoder.attn_layers.0.attention.out_projection.bias",
+          "layers.0.conv1.weight~=encoder.attn_layers.0.conv1.weight",
+          "layers.0.conv1.bias~=encoder.attn_layers.0.conv1.bias",
+          "layers.0.conv2.weight~=encoder.attn_layers.0.conv2.weight",
+          "layers.0.conv2.bias~=encoder.attn_layers.0.conv2.bias",
+          "layers.0.norm1.weight~=encoder.attn_layers.0.norm1.weight",
+          "layers.0.norm1.bias~=encoder.attn_layers.0.norm1.bias",
+          "layers.0.norm2.weight~=encoder.attn_layers.0.norm2.weight",
+          "layers.0.norm2.bias~=encoder.attn_layers.0.norm2.bias",
+          "layers.1.attention.query_projection.weight~=encoder.attn_layers.1.attention.query_projection.weight",
+          "layers.1.attention.query_projection.bias~=encoder.attn_layers.1.attention.query_projection.bias",
+          "layers.1.attention.key_projection.weight~=encoder.attn_layers.1.attention.key_projection.weight",
+          "layers.1.attention.key_projection.bias~=encoder.attn_layers.1.attention.key_projection.bias",
+          "layers.1.attention.value_projection.weight~=encoder.attn_layers.1.attention.value_projection.weight",
+          "layers.1.attention.value_projection.bias~=encoder.attn_layers.1.attention.value_projection.bias",
+          "layers.1.attention.out_projection.weight~=encoder.attn_layers.1.attention.out_projection.weight",
+          "layers.1.attention.out_projection.bias~=encoder.attn_layers.1.attention.out_projection.bias",
+          "layers.1.conv1.weight~=encoder.attn_layers.1.conv1.weight",
+          "layers.1.conv1.bias~=encoder.attn_layers.1.conv1.bias",
+          "layers.1.conv2.weight~=encoder.attn_layers.1.conv2.weight",
+          "layers.1.conv2.bias~=encoder.attn_layers.1.conv2.bias",
+          "layers.1.norm1.weight~=encoder.attn_layers.1.norm1.weight",
+          "layers.1.norm1.bias~=encoder.attn_layers.1.norm1.bias",
+          "layers.1.norm2.weight~=encoder.attn_layers.1.norm2.weight",
+          "layers.1.norm2.bias~=encoder.attn_layers.1.norm2.bias",
+          "norm.weight<-encoder.norm.weight",
+          "norm.bias<-encoder.norm.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "DecoderNoOpComponent",
+      "dimension": "no_op；恒等张量透传，无独立序列或解码维度",
+      "files": [
+        "components/decoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "PostprocessingComponent",
+      "dimension": "forecast/imputation/anomaly_detection 将 [B, N, d_model] 投影并重排回时间轴；classification 展平变量 token 后分类",
+      "files": [
+        "components/postprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 2,
+        "mapped_params": 2,
+        "declared_entries": 2,
+        "declared_missing": [
+          "projection.weight<-postprocessing.projection.weight",
+          "projection.bias<-postprocessing.projection.bias"
+        ],
+        "fallback_used": [
+          "projection.weight==projection.weight",
+          "projection.bias==projection.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "forecast/imputation/anomaly_detection: x_enc [B, L, N]",
+      "output": "x_norm [B, L, N]；并联旁路 means [B, 1, N]、stdev [B, 1, N] 保存至 postprocessing",
+      "adapter_note": "分类分支不执行本步骤，直接进入 embedding_tokenization。归一化统计量 detach，不沿旁路传递梯度。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "forecast/imputation: x_norm [B, L, N] 与 x_mark_enc [B, L, M]；anomaly_detection: x_norm [B, L, N] 且 x_mark=None；classification: 原始 x_enc [B, L, N] 且 x_mark=None",
+      "output": "tokens [B, N, d_model]",
+      "adapter_note": "内部执行 permute(0,2,1)。有标记时沿通道维拼接 values 与 marks；必须满足拼接后的通道数等于 seq_len，否则使用明确错误 adapter，不做额外投影。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "tokens [B, N, d_model]",
+      "output": "encoded [B, N, d_model]",
+      "adapter_note": "attn_mask=None。每个 EncoderLayer 的内部接线为 attention residual -> norm1 -> 1x1 Conv1d FFN -> norm2；所有层之后执行末端 LayerNorm。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded [B, N, d_model]",
+      "output": "encoded [B, N, d_model]",
+      "adapter_note": "实际前向显式旁路该 no_op 槽位，encoded 直接传给 postprocessing；恒等组件仅定义真实透传契约。x_dec、x_mark_dec 和 mask 不进入任何组件。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "forecast: encoded [B, N, d_model] + means/stdev；imputation: encoded [B, N, d_model] + means/stdev；anomaly_detection: encoded [B, N, d_model] + means/stdev；classification: encoded [B, N, d_model]",
+      "output": "forecast: [B, pred_len, N]；imputation: [B, L, N]；anomaly_detection: [B, L, N]；classification: [B, num_class]",
+      "adapter_note": "非分类分支执行任务 Linear -> permute -> 变量维裁剪 -> stdev 乘法与 means 加法；forecast 再裁剪最后 pred_len 个时间位。分类分支执行 GELU -> Dropout -> flatten -> Linear，不使用 means/stdev。"
+    },
+    {
+      "order": 6,
+      "component": "preprocessing",
+      "input": "classification: 原始 x_enc [B, L, N]",
+      "output": "原始 x_enc [B, L, N]",
+      "adapter_note": "分类分支的显式旁路记录：预处理统计量不存在，x_enc 不改变，直接传给 embedding_tokenization。"
+    },
+    {
+      "order": 7,
+      "component": "embedding_tokenization",
+      "input": "classification: 原始 x_enc [B, L, N]，x_mark=None",
+      "output": "tokens [B, N, d_model]",
+      "adapter_note": "分类路径的 embedding 明确禁用时间标记；不得复用 forecast/imputation 的 x_mark 拼接路径。"
+    },
+    {
+      "order": 8,
+      "component": "encoder",
+      "input": "classification tokens [B, N, d_model]",
+      "output": "classification encoded [B, N, d_model]",
+      "adapter_note": "与回归路径使用相同编码器计算和权重；不存在分类专用 encoder。"
+    },
+    {
+      "order": 9,
+      "component": "decoder",
+      "input": "classification encoded [B, N, d_model]",
+      "output": "classification encoded [B, N, d_model]",
+      "adapter_note": "分类路径同样显式旁路 no_op decoder。"
+    },
+    {
+      "order": 10,
+      "component": "postprocessing",
+      "input": "classification encoded [B, N, d_model]",
+      "output": "class_logits [B, num_class]",
+      "adapter_note": "GELU -> Dropout -> reshape [B, N*d_model] -> Linear(N*d_model, num_class)。不执行归一化或反归一化。"
+    }
+  ],
+  "notes": "实现严格保留 ITRANSFORMER 的五槽位结构。preprocessing 仅用于 forecast、short_term_forecast、imputation 和 anomaly_detection；classification 绕过该槽位。decoder 是无参数的恒等组件，但在实际前向图中被旁路，因为原模型不存在 Decoder、DecoderLayer 或跨注意力。原源码 DataEmbedding_inverted 的 value_embedding 固定构造为 Linear(seq_len, d_model)，但有 x_mark 时又沿变量维拼接 values 与 marks，因此源码自身要求 N+M=seq_len；若调用框架统一提供 [B,L,N] 标记张量，则仅在 2N=seq_len 时兼容。本实现保留该语义并显式报告不匹配，未添加会改变模型计算或权重结构的替代投影。所有权重映射均以原 Model.state_dict 路径为准；encoder 中 {i} 按 0 到 e_layers-1 展开。FullAttention 的 output_attention=False，故不返回注意力矩阵。x_dec、x_mark_dec 与 imputation mask 均不参与计算。实现未纳入 DSAttention、ProbAttention、ReformerLayer、TwoStageAttentionLayer、普通 DataEmbedding、位置/时间嵌入、PatchEmbedding、ConvLayer 或 TokenEmbedding，因为它们不在 ITRANSFORMER 的实际前向路径中。"
+}

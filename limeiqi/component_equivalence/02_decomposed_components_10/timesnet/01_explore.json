@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "preprocessing",
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection()",
+      "description": "在 embedding 之前执行任务相关的可逆尺度归一化。预测与异常检测分别按每个样本、每个变量在时间维计算均值和标准差；插补任务则只根据 mask 中有效位置计算均值和标准差，并将无效位置清零。均值和标准差均被 detach，随后用于 postprocessing 的反归一化。分类任务不执行该步骤，直接使用原始输入。",
+      "stage": "preprocessing",
+      "dimension": "对每个 batch 和变量沿时间维归一化",
+      "input_spec": "预测/异常检测：x_enc [B, L, N]；插补：x_enc [B, L, N]、mask [B, L, N]；分类：[B, L, N] 不归一化",
+      "output_spec": "归一化序列 [B, L, N]，同时保留 means [B, 1, N] 和 stdev [B, 1, N] 供反归一化使用；分类分支直接输出 [B, L, N]",
+      "confidence": 0.99
+    },
+    {
+      "name": "embedding_tokenization",
+      "source_location": "TimesNet.py: Model.forecast() 中 enc_embedding/predict_linear 调用；Embed.py: DataEmbedding, TokenEmbedding, PositionalEmbedding, TemporalEmbedding, TimeFeatureEmbedding",
+      "description": "使用一维圆形填充卷积把每个时间点的 N 维变量值映射为 d_model 维 token，并叠加固定正弦位置编码；有时间标记时还叠加日历嵌入或线性时间特征嵌入，随后应用 dropout。预测任务额外使用沿时间维的线性层，将长度 seq_len 的表示扩展为 seq_len + pred_len，供 TimesBlock 对完整输入加预测区间进行处理。",
+      "stage": "embedding_tokenization",
+      "dimension": "变量维 N 映射到模型维 d_model；预测分支将时间长度从 seq_len 扩展到 seq_len + pred_len",
+      "input_spec": "x_enc [B, L, N]；可选 x_mark_enc [B, L, M]。预测分支中 L=seq_len",
+      "output_spec": "常规任务输出 [B, L, d_model]；预测任务经 predict_linear 后输出 [B, seq_len + pred_len, d_model]",
+      "confidence": 0.99
+    },
+    {
+      "name": "encoder",
+      "source_location": "TimesNet.py: TimesBlock, FFT_for_Period；Conv_Blocks.py: Inception_Block_V1",
+      "description": "主编码主干由 e_layers 个串联的 TimesBlock 构成。每个 TimesBlock 对输入时间维执行实数 FFT，在去除直流频率后按平均频谱幅度选择 top_k 个频率，并将其转换为候选周期。对每个周期补零至 seq_len + pred_len 的整数倍，再将一维时间序列 reshape 为二维的周期网格，即 [B, N, 网格长度, 周期长度]。二维卷积主干由多尺度 Inception_Block_V1、d_model 到 d_ff 的 GELU、以及 d_ff 到 d_model 的 Inception_Block_V1 组成；各卷积核输出取均值。不同周期分支依据其频谱权重经 softmax 后自适应加权聚合。每个 TimesBlock 末端保留相对其自身输入的残差连接，随后主模型对每个 block 输出应用 LayerNorm。",
+      "stage": "encoder",
+      "dimension": "时间维转为周期网格维，模型特征维在 d_model、d_ff、d_model 之间变换",
+      "input_spec": "预测分支：[B, seq_len + pred_len, d_model]；插补/异常检测/分类分支：[B, L, d_model]",
+      "output_spec": "与对应输入同形：[B, T_e, d_model]。预测任务中 T_e=seq_len+pred_len，其他任务通常 T_e=L=seq_len",
+      "confidence": 1.0
+    },
+    {
+      "name": "decoder",
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection(), Model.classification()",
+      "description": "no_op。源码没有独立的 decoder，也没有使用 x_dec 或 x_mark_dec 构造自回归解码过程。预测分支的线性预测映射位于主 TimesNet 编码器之后，按槽位定义归入 postprocessing，而不是显式 decoder。",
+      "stage": "decoder",
+      "dimension": "N/A",
+      "input_spec": "N/A；源码中的 x_dec 与 x_mark_dec 在各任务实现中未被消费",
+      "output_spec": "N/A；无独立解码输出",
+      "confidence": 0.99
+    },
+    {
+      "name": "postprocessing",
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection(), Model.classification(), Model.forward()",
+      "description": "任务特定输出处理。预测、插补和异常检测分支先用 Linear 将 d_model 投影到 c_out；预测与插补再使用预处理保存的 stdev 和 means 进行反归一化。预测分支最终裁剪最后 pred_len 个时间步。分类分支先应用 GELU 和 dropout，再利用 x_mark_enc 掩码 padding embedding，将序列表示展平为 d_model*seq_len，并投影到 num_class。",
+      "stage": "postprocessing",
+      "dimension": "特征维 d_model 到输出变量维 c_out；分类时展平为 d_model*seq_len 再映射到 num_class",
+      "input_spec": "预测：[B, seq_len+pred_len, d_model]；插补/异常检测：[B, L, d_model]；分类：[B, L, d_model]、padding 标记 x_mark_enc [B, L, 1]",
+      "output_spec": "预测：[B, pred_len, c_out]；插补：[B, L, c_out]；异常检测：[B, L, c_out]；分类：[B, num_class]",
+      "confidence": 0.99
+    }
+  ],
+  "forward_walkthrough": "Model.forward() 首先依据 task_name 分派到 forecast、imputation、anomaly_detection 或 classification，且 x_dec、x_mark_dec 在这些实现中均未实际使用。\n\n1. 预测分支：x_enc [B, seq_len, N] 先按时间维求每个变量的均值和标准差并归一化；DataEmbedding 将归一化值映射为 [B, seq_len, d_model] 并融合位置及时间特征；predict_linear 沿时间维将其扩展为 [B, seq_len+pred_len, d_model]。随后依次经过 e_layers 个 TimesBlock：FFT 选周期、周期网格化、多尺度二维卷积、周期权重softmax聚合，并在每个 block 内以残差方式接回该 block 输入；每个 block 输出再经过 LayerNorm。最后 projection 将 d_model 映射到 c_out，使用保存的均值和标准差反归一化，再裁剪最后 pred_len 步，得到 [B, pred_len, c_out]。\n\n2. 插补分支：根据 mask 有效位置计算均值和标准差，无效位置归零后归一化；DataEmbedding 输出 [B, L, d_model]；TimesBlock 堆栈执行周期卷积编码，并逐层保留残差和 LayerNorm；projection 输出 [B, L, c_out]，再按插补统计量反归一化。\n\n3. 异常检测分支：x_enc 按时间维均值和标准差归一化；DataEmbedding 在没有时间标记的条件下融合值 token 与位置编码；TimesBlock 编码后由 projection 映射到 c_out，再反归一化，最终输出 [B, L, c_out]。\n\n4. 分类分支：不执行均值/方差归一化；DataEmbedding 使用值 token 和位置编码生成 [B, L, d_model]；TimesBlock 堆栈完成编码；GELU 与 dropout 后，x_mark_enc 被广播到特征维以清零 padding 位置；表示被展平为 [B, L*d_model]，最终由分类 Linear 输出 [B, num_class]。",
+  "summary": "TIMESNET 的实际主干是“任务相关归一化 → 值/位置/时间 token 嵌入 → FFT 周期发现的二维 Inception 卷积编码 → 任务特定预测头”。TimesBlock 在多周期二维卷积分支后进行频谱权重聚合，并在每个 block 内保留残差；主层间使用 LayerNorm。源码不存在显式 decoder，x_dec 和 x_mark_dec 没有被消费，因此 decoder 槽位为 no_op。预测头、分类头、反归一化和预测区间裁剪统一归入 postprocessing。"
+}

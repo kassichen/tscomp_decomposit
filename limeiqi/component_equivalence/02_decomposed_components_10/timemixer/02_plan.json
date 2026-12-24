@@ -1,0 +1,191 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "时间多尺度层级 L_i≈L/w^i；特征维保持 N 或在 channel-independent 模式下折叠为 B*N×1",
+      "source_location": "TimeMixer.py: Model.__multi_scale_process_inputs, Model.pre_enc, Model.forecast, Model.imputation, Model.anomaly_detection; Autoformer_EncDec.py: series_decomp, moving_avg; StandardNorm.py: Normalize",
+      "input_spec": "forecast/anomaly：x_enc [B,L,N]，可选 x_mark_enc [B,L,M]；imputation：x_enc [B,L,N] 与 mask [B,L,N]；classification：x_enc [B,L,N]。下采样后各尺度为 [B,L_i,N]。",
+      "output_spec": "归一化后的多尺度输入列表 [B,L_i,N]；channel-independent 时转换为 [B*N,L_i,1]。非 channel-independent 的 forecast 路径额外保存每个尺度的趋势列表 [B,L_i,N]，用于后处理残差恢复；imputation 路径保存 mask 统计量用于反标准化。",
+      "weight_source": [
+        "moving_avg 无可学习参数",
+        "Normalize 的 affine_weight 和 affine_bias 为可学习参数",
+        "imputation 的均值和标准差由输入与 mask 动态计算，不含可学习参数"
+      ],
+      "rationale": "统一承载多尺度下采样、任务条件归一化、channel-independent 维度重排，以及非 channel-independent forecast 路径中的季节/趋势预分解。分类路径不执行 Normalize；imputation 使用 mask 统计量而非 Normalize。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "每个时间尺度上的 d_model 通道表示",
+      "source_location": "Embed.py: TokenEmbedding, TemporalEmbedding, TimeFeatureEmbedding, DataEmbedding_wo_pos; TimeMixer.py: Model.forecast, Model.classification, Model.anomaly_detection, Model.imputation",
+      "input_spec": "非 channel-independent：数值 [B,L_i,N] 或预分解季节项 [B,L_i,N]，可选时间标记 [B,L_i,M]；channel-independent：数值 [B*N,L_i,1]，时间标记按 N 重复为 [B*N,L_i,M]。",
+      "output_spec": "每个尺度的编码表示 [B,L_i,d_model] 或 [B*N,L_i,d_model]。",
+      "weight_source": [
+        "TokenEmbedding.tokenConv 的卷积权重与可选 bias",
+        "TemporalEmbedding 的固定或可学习嵌入表",
+        "TimeFeatureEmbedding 的线性层权重与可选 bias",
+        "Dropout 无可学习参数"
+      ],
+      "rationale": "使用核大小为 3、圆形填充的一维卷积进行 tokenization，并按时间标记条件加入时间特征。DataEmbedding_wo_pos 的 forward 不调用位置编码，因此绝对位置编码不构成实际计算路径。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "跨多个时间分辨率传播，并在 d_model 特征空间内分解季节项与趋势项",
+      "source_location": "TimeMixer.py: PastDecomposableMixing, DFT_series_decomp, MultiScaleSeasonMixing, MultiScaleTrendMixing, Model.pdm_blocks; Autoformer_EncDec.py: series_decomp",
+      "input_spec": "来自 embedding_tokenization 的多尺度表示列表，每尺度为 [B,L_i,d_model] 或 [B*N,L_i,d_model]。",
+      "output_spec": "与输入层级对应的多尺度编码表示列表，每尺度为 [B,L_i,d_model] 或 [B*N,L_i,d_model]。",
+      "weight_source": [
+        "PastDecomposableMixing.cross_layer 的 Linear 权重与 bias",
+        "PastDecomposableMixing.out_cross_layer 的 Linear 权重与 bias",
+        "MultiScaleSeasonMixing.down_sampling_layers 的 Linear 权重与 bias",
+        "MultiScaleTrendMixing.up_sampling_layers 的 Linear 权重与 bias",
+        "moving_avg 与 DFT_series_decomp 无可学习参数"
+      ],
+      "rationale": "编码器由 e_layers 个 PastDecomposableMixing 堆叠而成。每个尺度先分解季节项和趋势项，再分别执行 bottom-up 季节混合与 top-down 趋势混合，最后合并；非 channel-independent 模式在分解后进行特征通道混合，channel-independent 模式保留编码表示的残差支路。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "无",
+      "source_location": "TimeMixer.py: Model.forecast, Model.future_multi_mixing",
+      "input_spec": "无独立 decoder 输入；future_multi_mixing 直接接收 encoder 输出的多尺度表示。",
+      "output_spec": "无独立 decoder 输出；预测张量由 postprocessing 中的线性预测头和残差恢复产生。",
+      "weight_source": [],
+      "rationale": "源码不存在独立 decoder block 或未来 latent 解码阶段。名为 future_multi_mixing 的函数仅执行预测头和残差相加，属于 postprocessing，不能视为 decoder。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "forecast 输出长度 pred_len、通道数 c_out；classification 输出 num_class；imputation/anomaly 输出长度 L",
+      "source_location": "TimeMixer.py: Model.future_multi_mixing, Model.out_projection, Model.forecast, Model.classification, Model.anomaly_detection, Model.imputation; StandardNorm.py: Normalize._denormalize",
+      "input_spec": "forecast：encoder 输出的每尺度 [B,L_i,d_model] 或 [B*N,L_i,d_model]；非 channel-independent 还需 preprocessing 保存的每尺度趋势 [B,L_i,N]。imputation/anomaly/classification 还需相应任务的状态与掩码信息。",
+      "output_spec": "forecast：各尺度 [B,pred_len,c_out] 堆叠求和并反归一化后输出 [B,pred_len,c_out]；imputation 和 anomaly_detection 输出 [B,L,c_out]；classification 输出 [B,num_class]。",
+      "weight_source": [
+        "predict_layers 的时间维线性层权重与 bias",
+        "projection_layer 的 Linear 权重与 bias",
+        "out_res_layers 的 Linear 权重与 bias",
+        "regression_layers 的 Linear 权重与 bias",
+        "classification projection 的 Linear 权重与 bias",
+        "Normalize 的 affine_weight 和 affine_bias；预测反归一化复用尺度 0 的运行时统计量"
+      ],
+      "rationale": "统一包含各尺度预测头、输出投影、输入趋势残差恢复、多尺度预测融合、reshape 以及反归一化。不同任务的条件分支分别完成分类头、异常检测投影或插值统计量恢复。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "preprocessing",
+      "disposition": "implement_new",
+      "target": "",
+      "reason": "作为固定槽位保留，并合并多尺度下采样、归一化、维度重排、预分解和趋势保存等输入侧机制。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "disposition": "implement_new",
+      "target": "",
+      "reason": "作为固定槽位保留，负责 token 卷积、时间标记注入和 dropout。"
+    },
+    {
+      "name": "encoder",
+      "disposition": "implement_new",
+      "target": "",
+      "reason": "作为固定槽位保留，负责季节/趋势分解、多尺度传播和堆叠式 PastDecomposableMixing。"
+    },
+    {
+      "name": "decoder",
+      "disposition": "reject_glue",
+      "target": "",
+      "reason": "源码不存在显式 decoder；预测头属于 postprocessing，因此 decoder 必须为明确的 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "disposition": "implement_new",
+      "target": "",
+      "reason": "作为固定槽位保留，合并预测头、趋势残差恢复、多尺度融合、任务输出头和逆归一化。"
+    },
+    {
+      "name": "DFT_series_decomp",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "它是 PastDecomposableMixing 内部可选的分解实现，与 moving_avg/series_decomp 属于同一粗粒度编码机制。"
+    },
+    {
+      "name": "MultiScaleSeasonMixing",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "它是编码器内部的 bottom-up 季节传播分支，不单独构成槽位。"
+    },
+    {
+      "name": "MultiScaleTrendMixing",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "它是编码器内部的 top-down 趋势传播分支，不单独构成槽位。"
+    },
+    {
+      "name": "future_multi_mixing",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "该函数只执行线性预测头、投影和残差相加，没有独立解码语义。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "模型入口的 x_enc、x_mark_enc、mask（仅 imputation）",
+      "output_to": "embedding_tokenization",
+      "note": "先构造 L_i≈L/w^i 的尺度列表，再按任务执行 Normalize 或 mask 统计标准化。channel-independent 时将 [B,L_i,N] 重排为 [B*N,L_i,1]。forecast 的非 channel-independent 分支在此保存各尺度趋势，供 postprocessing 残差恢复。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing 的各尺度数值输入及可选时间标记",
+      "output_to": "encoder",
+      "note": "每个尺度独立通过 token 卷积映射到 d_model；可选时间标记编码与 token 表示相加后执行 dropout。DataEmbedding_wo_pos 不注入绝对位置编码。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization 的多尺度表示列表",
+      "output_to": "postprocessing",
+      "note": "对每个尺度分解季节项和趋势项；季节项沿细到粗 bottom-up 混合，趋势项沿粗到细 top-down 混合，再合并。channel-independent 分支通过 ori + out_cross_layer(out) 形成编码残差；非 channel-independent 分支通过 cross_layer 进行通道混合。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "",
+      "output_to": "",
+      "note": "no_op：无独立 decoder、无未来 latent 解码输入或输出。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "encoder 的多尺度表示；forecast 非 channel-independent 时还接收 preprocessing 保存的趋势",
+      "output_to": "模型任务输出",
+      "note": "forecast 中每个尺度经独立线性头从 L_i 映射到 pred_len；非 channel-independent 分支将输入趋势经长度对齐和线性映射后加回。各尺度预测沿最后一维堆叠求和，再使用尺度 0 的统计量反归一化。imputation 恢复 mask 统计量，anomaly_detection 执行投影和反归一化，classification 执行 GELU、dropout、掩码清零、展平及分类投影。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "显式 decoder",
+      "reason": "源码没有 decoder block、decoder 输入或独立解码阶段；future_multi_mixing 仅是预测头和残差恢复，已归入 postprocessing。"
+    },
+    {
+      "name": "Autoformer Encoder/Decoder 堆叠",
+      "reason": "虽然 Autoformer_EncDec.py 中定义了相关类，但 TIMEMIXER 的实际模型路径不使用这些 EncoderLayer、DecoderLayer、Encoder 或 Decoder。"
+    },
+    {
+      "name": "MultiScale-CrissCrossAttention",
+      "reason": "源码注释提到该注意力名称，但实际 pdm_blocks 为 PastDecomposableMixing，未使用 CrissCrossAttention，不应臆造注意力依赖或权重。"
+    },
+    {
+      "name": "绝对位置编码注入",
+      "reason": "DataEmbedding_wo_pos 虽保留 position_embedding 属性，但其 forward 不调用该属性；实际编码路径只有 token embedding 与可选时间特征。"
+    },
+    {
+      "name": "DFT 顶层频率幅值直接作为季节趋势主机制",
+      "reason": "DFT_series_decomp 仅是编码器内部条件分支，实际通过 rFFT 系数抑制、irfft 构造季节项并以原序列相减构造趋势项，不能替代整个多尺度编码器。"
+    },
+    {
+      "name": "将各尺度预测堆叠后拼接",
+      "reason": "源码使用 torch.stack(dec_out_list, dim=-1).sum(-1)，是沿尺度维堆叠后求和融合，而非拼接。"
+    }
+  ],
+  "summary": "规划为五个固定槽位：preprocessing、embedding_tokenization、encoder、decoder、postprocessing。TIMEMIXER 的核心是多尺度输入构造与归一化、token 卷积嵌入，以及 PastDecomposableMixing 内部的季节 bottom-up 混合和趋势 top-down 混合。源码不存在显式 decoder，因此该槽位明确为 no_op；所有尺度预测头、输入趋势残差恢复、多尺度求和融合、输出 reshape 和逆归一化统一归入 postprocessing。"
+}

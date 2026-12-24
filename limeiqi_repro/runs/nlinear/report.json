@@ -1,0 +1,310 @@
+{
+  "model": "NLinear",
+  "key": "nlinear",
+  "stage": "done",
+  "error": "",
+  "explore": {
+    "mechanisms": [
+      {
+        "name": "last_value_subtraction",
+        "source_location": "zoo/models/nlinear.py: forward, line 16-17",
+        "description": "在输入进入线性层之前，减去序列最后一个时间步的值，实现去趋势操作，使模型学习增量变化。",
+        "stage": "preprocessing",
+        "dimension": "batch, seq_len, channels",
+        "input_spec": "x: (B, L, C)",
+        "output_spec": "x_centered: (B, L, C)",
+        "confidence": 1.0
+      },
+      {
+        "name": "linear_encoder",
+        "source_location": "zoo/models/nlinear.py: __init__, line 13; forward, line 18",
+        "description": "一个线性层作为主编码主干，将输入序列长度映射到预测长度，作用于通道维度上。",
+        "stage": "encoder",
+        "dimension": "batch, channels, seq_len -> batch, channels, pred_len",
+        "input_spec": "x_centered permuted: (B, C, L)",
+        "output_spec": "y: (B, C, H)",
+        "confidence": 1.0
+      },
+      {
+        "name": "last_value_addition",
+        "source_location": "zoo/models/nlinear.py: forward, line 20",
+        "description": "在线性层输出后，加回之前减去的最后一个时间步的值，恢复趋势分量。",
+        "stage": "postprocessing",
+        "dimension": "batch, pred_len, channels",
+        "input_spec": "y permuted: (B, H, C), seq_last: (B, 1, C)",
+        "output_spec": "final_output: (B, H, C)",
+        "confidence": 1.0
+      }
+    ],
+    "forward_walkthrough": "1. 输入 x (B, L, C) 进入 forward。\n2. 取 x 最后一个时间步 seq_last = x[:, -1:, :] (B, 1, C)，并 detach 防止梯度传播。\n3. 预处理：x = x - seq_last，得到去趋势后的 x_centered (B, L, C)。\n4. 将 x_centered 的维度置换为 (B, C, L)，输入线性层 self.linear，输出 y (B, C, H)。\n5. 将 y 置换回 (B, H, C)。\n6. 后处理：y = y + seq_last，加回趋势，得到最终输出 (B, H, C)。",
+    "summary": "NLinear 模型采用粗粒度机制：预处理阶段通过减去最后一个时间步的值实现去趋势，编码阶段使用单一线性层进行序列映射，后处理阶段加回趋势值。模型没有独立的 embedding/tokenization 和 decoder 阶段。"
+  },
+  "plan": {
+    "components": [
+      {
+        "name": "preprocessing",
+        "dimension": "batch, seq_len, channels",
+        "source_location": "zoo/models/nlinear.py: forward, lines 16-17",
+        "input_spec": "x: (B, L, C)",
+        "output_spec": "x_centered: (B, L, C)",
+        "weight_source": [],
+        "rationale": "减去最后一个时间步的值，实现去趋势操作，使线性层只学习增量变化，缓解分布漂移。该操作无可训练权重。"
+      },
+      {
+        "name": "embedding_tokenization",
+        "dimension": "N/A",
+        "source_location": "N/A",
+        "input_spec": "N/A",
+        "output_spec": "N/A",
+        "weight_source": [],
+        "rationale": "NLinear 模型没有独立的 embedding 或 tokenization 阶段，输入直接进入预处理。"
+      },
+      {
+        "name": "encoder",
+        "dimension": "batch, channels, seq_len -> batch, channels, pred_len",
+        "source_location": "zoo/models/nlinear.py: __init__, line 13; forward, line 18",
+        "input_spec": "x_centered permuted: (B, C, L)",
+        "output_spec": "y: (B, C, H)",
+        "weight_source": [
+          "self.linear.weight",
+          "self.linear.bias"
+        ],
+        "rationale": "单一线性层作为编码主干，将输入序列长度映射到预测长度，作用于通道维度上。这是模型唯一的可训练组件。"
+      },
+      {
+        "name": "decoder",
+        "dimension": "N/A",
+        "source_location": "N/A",
+        "input_spec": "N/A",
+        "output_spec": "N/A",
+        "weight_source": [],
+        "rationale": "NLinear 没有独立的解码器阶段，编码器输出直接进入后处理。"
+      },
+      {
+        "name": "postprocessing",
+        "dimension": "batch, pred_len, channels",
+        "source_location": "zoo/models/nlinear.py: forward, line 20",
+        "input_spec": "y permuted: (B, H, C), seq_last: (B, 1, C)",
+        "output_spec": "final_output: (B, H, C)",
+        "weight_source": [],
+        "rationale": "加回之前减去的最后一个时间步的值，恢复趋势分量，完成残差恢复。该操作无可训练权重。"
+      }
+    ],
+    "dispositions": [
+      {
+        "name": "last_value_subtraction",
+        "disposition": "merge_into",
+        "target": "preprocessing",
+        "reason": "该机制是预处理阶段的核心操作，合并到 preprocessing 组件中。"
+      },
+      {
+        "name": "linear_encoder",
+        "disposition": "merge_into",
+        "target": "encoder",
+        "reason": "线性层是编码阶段的唯一组件，直接作为 encoder。"
+      },
+      {
+        "name": "last_value_addition",
+        "disposition": "merge_into",
+        "target": "postprocessing",
+        "reason": "该机制是后处理阶段的核心操作，合并到 postprocessing 组件中。"
+      }
+    ],
+    "forward_plan": [
+      {
+        "order": 1,
+        "component": "preprocessing",
+        "input_from": "input x (B, L, C)",
+        "output_to": "encoder",
+        "note": "取 x[:, -1:, :] 并 detach，然后 x = x - seq_last，输出 x_centered (B, L, C)。"
+      },
+      {
+        "order": 2,
+        "component": "embedding_tokenization",
+        "input_from": "N/A",
+        "output_to": "N/A",
+        "note": "no_op，无操作。"
+      },
+      {
+        "order": 3,
+        "component": "encoder",
+        "input_from": "preprocessing",
+        "output_to": "postprocessing",
+        "note": "将 x_centered 置换为 (B, C, L)，输入线性层，输出 y (B, C, H)，再置换回 (B, H, C)。"
+      },
+      {
+        "order": 4,
+        "component": "decoder",
+        "input_from": "N/A",
+        "output_to": "N/A",
+        "note": "no_op，无操作。"
+      },
+      {
+        "order": 5,
+        "component": "postprocessing",
+        "input_from": "encoder, preprocessing (seq_last)",
+        "output_to": "output",
+        "note": "y = y + seq_last，加回趋势，得到最终输出 (B, H, C)。"
+      }
+    ],
+    "rejected": [
+      {
+        "name": "独立的 embedding 层",
+        "reason": "NLinear 没有 embedding 或 tokenization 阶段，输入直接使用原始数值。"
+      },
+      {
+        "name": "独立的 decoder 阶段",
+        "reason": "NLinear 没有解码器，线性层输出直接作为预测结果。"
+      }
+    ],
+    "summary": "NLinear 模型采用粗粒度固定槽位规划：preprocessing 通过减去最后一个时间步的值实现去趋势，encoder 使用单一线性层进行序列映射，postprocessing 加回趋势值。embedding_tokenization 和 decoder 均为 no_op。模型结构简洁，仅 encoder 包含可训练权重。"
+  },
+  "dec": {
+    "files": [
+      {
+        "path": "zoo/models/nlinear/preprocessing.py",
+        "content": "import torch\nimport torch.nn as nn\n\nclass Preprocessing(nn.Module):\n    \"\"\"减去最后一个时间步的值，实现去趋势操作。\"\"\"\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, x):\n        # x: (B, L, C)\n        seq_last = x[:, -1:, :].detach()  # (B, 1, C)\n        x_centered = x - seq_last         # (B, L, C)\n        return x_centered, seq_last       # 返回两个值，seq_last 供后处理使用\n"
+      },
+      {
+        "path": "zoo/models/nlinear/embedding_tokenization.py",
+        "content": "import torch.nn as nn\n\nclass EmbeddingTokenization(nn.Module):\n    \"\"\"NLinear 无 embedding/tokenization，恒等透传。\"\"\"\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, x):\n        return x\n"
+      },
+      {
+        "path": "zoo/models/nlinear/encoder.py",
+        "content": "import torch.nn as nn\n\nclass Encoder(nn.Module):\n    \"\"\"单一线性层，将输入序列长度映射到预测长度。\"\"\"\n    def __init__(self, seq_len, pred_len):\n        super().__init__()\n        self.linear = nn.Linear(seq_len, pred_len)\n\n    def forward(self, x):\n        # x: (B, C, L)  permuted from (B, L, C)\n        y = self.linear(x)  # (B, C, H)\n        return y\n"
+      },
+      {
+        "path": "zoo/models/nlinear/decoder.py",
+        "content": "import torch.nn as nn\n\nclass Decoder(nn.Module):\n    \"\"\"NLinear 无 decoder，恒等透传。\"\"\"\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, x):\n        return x\n"
+      },
+      {
+        "path": "zoo/models/nlinear/postprocessing.py",
+        "content": "import torch.nn as nn\n\nclass Postprocessing(nn.Module):\n    \"\"\"加回之前减去的最后一个时间步的值，恢复趋势分量。\"\"\"\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, y, seq_last):\n        # y: (B, H, C), seq_last: (B, 1, C)\n        return y + seq_last  # (B, H, C)\n"
+      }
+    ],
+    "components": [
+      {
+        "name": "preprocessing",
+        "class_name": "Preprocessing",
+        "dimension": "batch, seq_len, channels -> batch, seq_len, channels + batch, 1, channels",
+        "files": [
+          "zoo/models/nlinear/preprocessing.py"
+        ],
+        "source_location": "zoo/models/nlinear.py: forward, lines 16-17",
+        "input_spec": "x: (B, L, C)",
+        "output_spec": "x_centered: (B, L, C), seq_last: (B, 1, C)",
+        "weight_mapping": {},
+        "adapter_notes": [
+          "输出包含两个张量，seq_last 需传递给 postprocessing"
+        ],
+        "rationale": "减去最后一个时间步的值，实现去趋势操作，使线性层只学习增量变化，缓解分布漂移。该操作无可训练权重。"
+      },
+      {
+        "name": "embedding_tokenization",
+        "class_name": "EmbeddingTokenization",
+        "dimension": "batch, seq_len, channels -> batch, seq_len, channels",
+        "files": [
+          "zoo/models/nlinear/embedding_tokenization.py"
+        ],
+        "source_location": "N/A",
+        "input_spec": "x: (B, L, C)",
+        "output_spec": "x: (B, L, C)",
+        "weight_mapping": {},
+        "adapter_notes": [
+          "恒等透传，无操作"
+        ],
+        "rationale": "NLinear 模型没有独立的 embedding 或 tokenization 阶段，输入直接进入预处理。"
+      },
+      {
+        "name": "encoder",
+        "class_name": "Encoder",
+        "dimension": "batch, channels, seq_len -> batch, channels, pred_len",
+        "files": [
+          "zoo/models/nlinear/encoder.py"
+        ],
+        "source_location": "zoo/models/nlinear.py: __init__, line 13; forward, line 18",
+        "input_spec": "x: (B, C, L)",
+        "output_spec": "y: (B, C, H)",
+        "weight_mapping": {
+          "linear.weight": "self.linear.weight",
+          "linear.bias": "self.linear.bias"
+        },
+        "adapter_notes": [
+          "输入需从 (B, L, C) permute 为 (B, C, L)"
+        ],
+        "rationale": "单一线性层作为编码主干，将输入序列长度映射到预测长度，作用于通道维度上。这是模型唯一的可训练组件。"
+      },
+      {
+        "name": "decoder",
+        "class_name": "Decoder",
+        "dimension": "batch, channels, pred_len -> batch, channels, pred_len",
+        "files": [
+          "zoo/models/nlinear/decoder.py"
+        ],
+        "source_location": "N/A",
+        "input_spec": "x: (B, C, H)",
+        "output_spec": "x: (B, C, H)",
+        "weight_mapping": {},
+        "adapter_notes": [
+          "恒等透传，无操作"
+        ],
+        "rationale": "NLinear 没有独立的解码器阶段，编码器输出直接进入后处理。"
+      },
+      {
+        "name": "postprocessing",
+        "class_name": "Postprocessing",
+        "dimension": "batch, pred_len, channels + batch, 1, channels -> batch, pred_len, channels",
+        "files": [
+          "zoo/models/nlinear/postprocessing.py"
+        ],
+        "source_location": "zoo/models/nlinear.py: forward, line 20",
+        "input_spec": "y: (B, H, C), seq_last: (B, 1, C)",
+        "output_spec": "final_output: (B, H, C)",
+        "weight_mapping": {},
+        "adapter_notes": [
+          "接收 encoder 输出和 preprocessing 的 seq_last"
+        ],
+        "rationale": "加回之前减去的最后一个时间步的值，恢复趋势分量，完成残差恢复。该操作无可训练权重。"
+      }
+    ],
+    "forward_mappings": [
+      {
+        "order": 1,
+        "component": "preprocessing",
+        "input": "input x (B, L, C)",
+        "output": "x_centered (B, L, C), seq_last (B, 1, C)",
+        "adapter_note": "无"
+      },
+      {
+        "order": 2,
+        "component": "embedding_tokenization",
+        "input": "x_centered (B, L, C)",
+        "output": "x_centered (B, L, C)",
+        "adapter_note": "恒等透传"
+      },
+      {
+        "order": 3,
+        "component": "encoder",
+        "input": "x_centered (B, L, C) -> permute to (B, C, L)",
+        "output": "y (B, C, H)",
+        "adapter_note": "输入前需执行 permute(0, 2, 1) 将 (B, L, C) 转为 (B, C, L)"
+      },
+      {
+        "order": 4,
+        "component": "decoder",
+        "input": "y (B, C, H)",
+        "output": "y (B, C, H)",
+        "adapter_note": "恒等透传"
+      },
+      {
+        "order": 5,
+        "component": "postprocessing",
+        "input": "y (B, C, H) -> permute to (B, H, C); seq_last (B, 1, C)",
+        "output": "final_output (B, H, C)",
+        "adapter_note": "encoder 输出 y 为 (B, C, H)，需 permute(0, 2, 1) 转为 (B, H, C) 再与 seq_last 相加"
+      }
+    ],
+    "notes": "所有 no_op 组件（embedding_tokenization, decoder）均实现为恒等透传，不引入额外参数。preprocessing 输出两个张量，其中 seq_last 需通过外部连线传递给 postprocessing。encoder 和 postprocessing 之间需要 permute 适配维度。权重映射中 linear.weight/bias 对应原模型 state_dict 中的键。"
+  },
+  "seconds": 118.9
+}

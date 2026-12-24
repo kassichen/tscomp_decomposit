@@ -1,0 +1,375 @@
+{
+  "files": [
+    {
+      "path": "preprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass Preprocessing(nn.Module):\n    \"\"\"Task-conditioned preprocessing slot for Informer.\"\"\"\n\n    def forward(self, x_enc, task_name):\n        if task_name != 'short_term_forecast':\n            return x_enc, None, None\n\n        mean_enc = x_enc.mean(dim=1, keepdim=True).detach()\n        normalized = x_enc - mean_enc\n        std_enc = torch.sqrt(\n            torch.var(normalized, dim=1, keepdim=True, unbiased=False) + 1e-5\n        ).detach()\n        normalized = normalized / std_enc\n        return normalized, mean_enc, std_enc\n"
+    },
+    {
+      "path": "embedding_tokenization.py",
+      "content": "import math\nimport torch\nimport torch.nn as nn\n\n\nclass PositionalEmbedding(nn.Module):\n    def __init__(self, d_model, max_len=5000):\n        super().__init__()\n        pe = torch.zeros(max_len, d_model).float()\n        position = torch.arange(0, max_len).float().unsqueeze(1)\n        div_term = (\n            torch.arange(0, d_model, 2).float()\n            * -(math.log(10000.0) / d_model)\n        ).exp()\n        pe[:, 0::2] = torch.sin(position * div_term)\n        pe[:, 1::2] = torch.cos(position * div_term)\n        self.register_buffer('pe', pe.unsqueeze(0))\n\n    def forward(self, x):\n        return self.pe[:, :x.size(1)]\n\n\nclass TokenEmbedding(nn.Module):\n    def __init__(self, c_in, d_model):\n        super().__init__()\n        padding = 1 if torch.__version__ >= '1.5.0' else 2\n        self.tokenConv = nn.Conv1d(\n            in_channels=c_in,\n            out_channels=d_model,\n            kernel_size=3,\n            padding=padding,\n            padding_mode='circular',\n            bias=False,\n        )\n        for module in self.modules():\n            if isinstance(module, nn.Conv1d):\n                nn.init.kaiming_normal_(\n                    module.weight, mode='fan_in', nonlinearity='leaky_relu'\n                )\n\n    def forward(self, x):\n        return self.tokenConv(x.permute(0, 2, 1)).transpose(1, 2)\n\n\nclass FixedEmbedding(nn.Module):\n    def __init__(self, c_in, d_model):\n        super().__init__()\n        weight = torch.zeros(c_in, d_model).float()\n        position = torch.arange(0, c_in).float().unsqueeze(1)\n        div_term = (\n            torch.arange(0, d_model, 2).float()\n            * -(math.log(10000.0) / d_model)\n        ).exp()\n        weight[:, 0::2] = torch.sin(position * div_term)\n        weight[:, 1::2] = torch.cos(position * div_term)\n        self.emb = nn.Embedding(c_in, d_model)\n        self.emb.weight = nn.Parameter(weight, requires_grad=False)\n\n    def forward(self, x):\n        return self.emb(x).detach()\n\n\nclass TemporalEmbedding(nn.Module):\n    def __init__(self, d_model, embed_type='fixed', freq='h'):\n        super().__init__()\n        minute_size = 4\n        hour_size = 24\n        weekday_size = 7\n        day_size = 32\n        month_size = 13\n        embedding_class = FixedEmbedding if embed_type == 'fixed' else nn.Embedding\n\n        if freq == 't':\n            self.minute_embed = embedding_class(minute_size, d_model)\n        self.hour_embed = embedding_class(hour_size, d_model)\n        self.weekday_embed = embedding_class(weekday_size, d_model)\n        self.day_embed = embedding_class(day_size, d_model)\n        self.month_embed = embedding_class(month_size, d_model)\n\n    def forward(self, x):\n        x = x.long()\n        minute_x = (\n            self.minute_embed(x[:, :, 4])\n            if hasattr(self, 'minute_embed')\n            else 0.0\n        )\n        hour_x = self.hour_embed(x[:, :, 3])\n        weekday_x = self.weekday_embed(x[:, :, 2])\n        day_x = self.day_embed(x[:, :, 1])\n        month_x = self.month_embed(x[:, :, 0])\n        return hour_x + weekday_x + day_x + month_x + minute_x\n\n\nclass TimeFeatureEmbedding(nn.Module):\n    def __init__(self, d_model, embed_type='timeF', freq='h'):\n        super().__init__()\n        freq_map = {\n            'h': 4,\n            't': 5,\n            's': 6,\n            'm': 1,\n            'a': 1,\n            'w': 2,\n            'd': 3,\n            'b': 3,\n        }\n        self.embed = nn.Linear(freq_map[freq], d_model, bias=False)\n\n    def forward(self, x):\n        return self.embed(x)\n\n\nclass DataEmbedding(nn.Module):\n    def __init__(self, c_in, d_model, embed_type='fixed', freq='h', dropout=0.1):\n        super().__init__()\n        self.value_embedding = TokenEmbedding(c_in, d_model)\n        self.position_embedding = PositionalEmbedding(d_model)\n        if embed_type == 'timeF':\n            self.temporal_embedding = TimeFeatureEmbedding(\n                d_model=d_model, embed_type=embed_type, freq=freq\n            )\n        else:\n            self.temporal_embedding = TemporalEmbedding(\n                d_model=d_model, embed_type=embed_type, freq=freq\n            )\n        self.dropout = nn.Dropout(p=dropout)\n\n    def forward(self, x, x_mark=None):\n        x = self.value_embedding(x)\n        if x_mark is not None:\n            x = x + self.temporal_embedding(x_mark)\n        x = x + self.position_embedding(x)\n        return self.dropout(x)\n"
+    },
+    {
+      "path": "encoder.py",
+      "content": "import math\nimport numpy as np\nimport torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass ProbAttention(nn.Module):\n    def __init__(\n        self,\n        mask_flag=True,\n        factor=5,\n        scale=None,\n        attention_dropout=0.1,\n        output_attention=False,\n    ):\n        super().__init__()\n        self.factor = factor\n        self.scale = scale\n        self.mask_flag = mask_flag\n        self.output_attention = output_attention\n        self.dropout = nn.Dropout(attention_dropout)\n\n    def _prob_qk(self, q, k, sample_k, n_top):\n        batch, heads, key_len, head_dim = k.shape\n        query_len = q.shape[2]\n        k_expand = k.unsqueeze(-3).expand(batch, heads, query_len, key_len, head_dim)\n        index_sample = torch.randint(\n            key_len, (query_len, sample_k), device=q.device, dtype=torch.long\n        )\n        query_index = torch.arange(query_len, device=q.device).unsqueeze(1)\n        k_sample = k_expand[:, :, query_index, index_sample, :]\n        qk_sample = torch.matmul(q.unsqueeze(-2), k_sample.transpose(-2, -1)).squeeze(-2)\n        sparsity = qk_sample.max(-1)[0] - torch.div(qk_sample.sum(-1), key_len)\n        top_index = sparsity.topk(n_top, sorted=False)[1]\n        q_reduce = q[\n            torch.arange(batch, device=q.device)[:, None, None],\n            torch.arange(heads, device=q.device)[None, :, None],\n            top_index,\n            :,\n        ]\n        qk = torch.matmul(q_reduce, k.transpose(-2, -1))\n        return qk, top_index\n\n    def _initial_context(self, values, query_len):\n        if not self.mask_flag:\n            context = values.mean(dim=-2).unsqueeze(-2).expand(\n                values.shape[0], values.shape[1], query_len, values.shape[-1]\n            )\n            return context.clone()\n        if values.shape[-2] != query_len:\n            raise ValueError('Causal ProbAttention requires equal query and value lengths')\n        return values.cumsum(dim=-2)\n\n    def _update_context(self, context, values, scores, index, attn_mask=None):\n        if self.mask_flag:\n            query_positions = index\n            key_positions = torch.arange(values.shape[-2], device=values.device)\n            causal_mask = key_positions.unsqueeze(0) > query_positions.unsqueeze(-1)\n            scores = scores.masked_fill(causal_mask.unsqueeze(0).unsqueeze(0), -np.inf)\n\n        attention = self.dropout(torch.softmax(scores, dim=-1))\n        context[\n            torch.arange(values.shape[0], device=values.device)[:, None, None],\n            torch.arange(values.shape[1], device=values.device)[None, :, None],\n            index,\n            :,\n        ] = torch.matmul(attention, values).type_as(context)\n\n        if self.output_attention:\n            dense = torch.ones(\n                values.shape[0],\n                values.shape[1],\n                values.shape[2],\n                values.shape[2],\n                device=values.device,\n                dtype=attention.dtype,\n            ) / values.shape[2]\n            dense[\n                torch.arange(values.shape[0], device=values.device)[:, None, None],\n                torch.arange(values.shape[1], device=values.device)[None, :, None],\n                index,\n                :,\n            ] = attention\n            return context, dense\n        return context, None\n\n    def forward(\n        self,\n        queries,\n        keys,\n        values,\n        attn_mask=None,\n        tau=None,\n        delta=None,\n    ):\n        batch, query_len, heads, head_dim = queries.shape\n        key_len = keys.shape[1]\n        q = queries.transpose(2, 1)\n        k = keys.transpose(2, 1)\n        v = values.transpose(2, 1)\n\n        u_part = self.factor * int(np.ceil(np.log(max(key_len, 2))).item())\n        u = self.factor * int(np.ceil(np.log(max(query_len, 2))).item())\n        u_part = min(u_part, key_len)\n        u = min(u, query_len)\n\n        top_scores, top_index = self._prob_qk(q, k, u_part, u)\n        scale = self.scale if self.scale is not None else 1.0 / math.sqrt(head_dim)\n        top_scores = top_scores * scale\n        context = self._initial_context(v, query_len)\n        context, attention = self._update_context(\n            context, v, top_scores, top_index, attn_mask\n        )\n        return context.contiguous(), attention\n\n\nclass AttentionLayer(nn.Module):\n    def __init__(self, attention, d_model, n_heads, d_keys=None, d_values=None):\n        super().__init__()\n        d_keys = d_keys or d_model // n_heads\n        d_values = d_values or d_model // n_heads\n        self.inner_attention = attention\n        self.query_projection = nn.Linear(d_model, d_keys * n_heads)\n        self.key_projection = nn.Linear(d_model, d_keys * n_heads)\n        self.value_projection = nn.Linear(d_model, d_values * n_heads)\n        self.out_projection = nn.Linear(d_values * n_heads, d_model)\n        self.n_heads = n_heads\n\n    def forward(\n        self,\n        queries,\n        keys,\n        values,\n        attn_mask=None,\n        tau=None,\n        delta=None,\n    ):\n        batch, query_len, _ = queries.shape\n        key_len = keys.shape[1]\n        heads = self.n_heads\n        q = self.query_projection(queries).view(batch, query_len, heads, -1)\n        k = self.key_projection(keys).view(batch, key_len, heads, -1)\n        v = self.value_projection(values).view(batch, key_len, heads, -1)\n        out, attention = self.inner_attention(\n            q, k, v, attn_mask, tau=tau, delta=delta\n        )\n        out = out.reshape(batch, query_len, -1)\n        return self.out_projection(out), attention\n\n\nclass EncoderLayer(nn.Module):\n    def __init__(self, attention, d_model, d_ff=None, dropout=0.1, activation='relu'):\n        super().__init__()\n        d_ff = d_ff or 4 * d_model\n        self.attention = attention\n        self.conv1 = nn.Conv1d(d_model, d_ff, kernel_size=1)\n        self.conv2 = nn.Conv1d(d_ff, d_model, kernel_size=1)\n        self.norm1 = nn.LayerNorm(d_model)\n        self.norm2 = nn.LayerNorm(d_model)\n        self.dropout = nn.Dropout(dropout)\n        self.activation = F.relu if activation == 'relu' else F.gelu\n\n    def forward(self, x, attn_mask=None, tau=None, delta=None):\n        new_x, attention = self.attention(\n            x, x, x, attn_mask=attn_mask, tau=tau, delta=delta\n        )\n        x = x + self.dropout(new_x)\n        x = self.norm1(x)\n        y = self.dropout(self.activation(self.conv1(x.transpose(-1, 1))))\n        y = self.dropout(self.conv2(y).transpose(-1, 1))\n        return self.norm2(x + y), attention\n\n\nclass ConvLayer(nn.Module):\n    def __init__(self, c_in):\n        super().__init__()\n        self.downConv = nn.Conv1d(\n            c_in, c_in, kernel_size=3, padding=2, padding_mode='circular'\n        )\n        self.norm = nn.BatchNorm1d(c_in)\n        self.activation = nn.ELU()\n        self.maxPool = nn.MaxPool1d(kernel_size=3, stride=2, padding=1)\n\n    def forward(self, x):\n        x = self.downConv(x.permute(0, 2, 1))\n        x = self.norm(x)\n        x = self.activation(x)\n        x = self.maxPool(x)\n        return x.transpose(1, 2)\n\n\nclass EncoderComponent(nn.Module):\n    \"\"\"Informer encoder slot. Attributes preserve the original state_dict prefix.\"\"\"\n\n    def __init__(self, configs):\n        super().__init__()\n        self.attn_layers = nn.ModuleList(\n            [\n                EncoderLayer(\n                    AttentionLayer(\n                        ProbAttention(\n                            False,\n                            configs.factor,\n                            attention_dropout=configs.dropout,\n                            output_attention=False,\n                        ),\n                        configs.d_model,\n                        configs.n_heads,\n                    ),\n                    configs.d_model,\n                    configs.d_ff,\n                    dropout=configs.dropout,\n                    activation=configs.activation,\n                )\n                for _ in range(configs.e_layers)\n            ]\n        )\n        use_distil = configs.distil and 'forecast' in configs.task_name\n        self.conv_layers = (\n            nn.ModuleList(\n                [ConvLayer(configs.d_model) for _ in range(configs.e_layers - 1)]\n            )\n            if use_distil\n            else None\n        )\n        self.norm = nn.LayerNorm(configs.d_model)\n\n    def forward(self, x, attn_mask=None, tau=None, delta=None):\n        attentions = []\n        if self.conv_layers is not None:\n            for index, (attention_layer, conv_layer) in enumerate(\n                zip(self.attn_layers, self.conv_layers)\n            ):\n                layer_delta = delta if index == 0 else None\n                x, attention = attention_layer(\n                    x, attn_mask=attn_mask, tau=tau, delta=layer_delta\n                )\n                x = conv_layer(x)\n                attentions.append(attention)\n            x, attention = self.attn_layers[-1](x, tau=tau, delta=None)\n            attentions.append(attention)\n        else:\n            for attention_layer in self.attn_layers:\n                x, attention = attention_layer(\n                    x, attn_mask=attn_mask, tau=tau, delta=delta\n                )\n                attentions.append(attention)\n        return self.norm(x), attentions\n"
+    },
+    {
+      "path": "decoder.py",
+      "content": "import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\nfrom encoder import AttentionLayer\n\n\nclass DecoderLayer(nn.Module):\n    def __init__(\n        self,\n        self_attention,\n        cross_attention,\n        d_model,\n        d_ff=None,\n        dropout=0.1,\n        activation='relu',\n    ):\n        super().__init__()\n        d_ff = d_ff or 4 * d_model\n        self.self_attention = self_attention\n        self.cross_attention = cross_attention\n        self.conv1 = nn.Conv1d(d_model, d_ff, kernel_size=1)\n        self.conv2 = nn.Conv1d(d_ff, d_model, kernel_size=1)\n        self.norm1 = nn.LayerNorm(d_model)\n        self.norm2 = nn.LayerNorm(d_model)\n        self.norm3 = nn.LayerNorm(d_model)\n        self.dropout = nn.Dropout(dropout)\n        self.activation = F.relu if activation == 'relu' else F.gelu\n\n    def forward(\n        self,\n        x,\n        cross,\n        x_mask=None,\n        cross_mask=None,\n        tau=None,\n        delta=None,\n    ):\n        self_out, _ = self.self_attention(\n            x, x, x, attn_mask=x_mask, tau=tau, delta=None\n        )\n        x = x + self.dropout(self_out)\n        x = self.norm1(x)\n\n        cross_out, _ = self.cross_attention(\n            x, cross, cross, attn_mask=cross_mask, tau=tau, delta=delta\n        )\n        x = x + self.dropout(cross_out)\n        x = self.norm2(x)\n\n        y = self.dropout(self.activation(self.conv1(x.transpose(-1, 1))))\n        y = self.dropout(self.conv2(y).transpose(-1, 1))\n        return self.norm3(x + y)\n\n\nclass DecoderComponent(nn.Module):\n    \"\"\"Informer decoder slot. Attributes preserve the original state_dict prefix.\"\"\"\n\n    def __init__(self, configs):\n        super().__init__()\n        self.layers = nn.ModuleList(\n            [\n                DecoderLayer(\n                    AttentionLayer(\n                        AttentionLayer.__module__ and __import__(\n                            'encoder'\n                        ).ProbAttention(\n                            True,\n                            configs.factor,\n                            attention_dropout=configs.dropout,\n                            output_attention=False,\n                        ),\n                        configs.d_model,\n                        configs.n_heads,\n                    ),\n                    AttentionLayer(\n                        __import__('encoder').ProbAttention(\n                            False,\n                            configs.factor,\n                            attention_dropout=configs.dropout,\n                            output_attention=False,\n                        ),\n                        configs.d_model,\n                        configs.n_heads,\n                    ),\n                    configs.d_model,\n                    configs.d_ff,\n                    dropout=configs.dropout,\n                    activation=configs.activation,\n                )\n                for _ in range(configs.d_layers)\n            ]\n        )\n        self.norm = nn.LayerNorm(configs.d_model)\n        self.projection = nn.Linear(configs.d_model, configs.c_out, bias=True)\n\n    def forward(\n        self,\n        x,\n        cross,\n        x_mask=None,\n        cross_mask=None,\n        tau=None,\n        delta=None,\n    ):\n        for layer in self.layers:\n            x = layer(\n                x,\n                cross,\n                x_mask=x_mask,\n                cross_mask=cross_mask,\n                tau=tau,\n                delta=delta,\n            )\n        x = self.norm(x)\n        return self.projection(x)\n\n\nclass IdentityDecoder(nn.Module):\n    \"\"\"True no-op used by tasks that do not execute the decoder slot.\"\"\"\n\n    def forward(\n        self,\n        x,\n        cross=None,\n        x_mask=None,\n        cross_mask=None,\n        tau=None,\n        delta=None,\n    ):\n        return x\n"
+    },
+    {
+      "path": "postprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass Postprocessing(nn.Module):\n    \"\"\"Task-specific output head and output-side transformations.\"\"\"\n\n    def __init__(self, configs):\n        super().__init__()\n        self.task_name = configs.task_name\n        self.pred_len = configs.pred_len\n        self.projection = None\n        self.act = None\n        self.dropout = None\n\n        if configs.task_name == 'imputation':\n            self.projection = nn.Linear(configs.d_model, configs.c_out, bias=True)\n        elif configs.task_name == 'anomaly_detection':\n            self.projection = nn.Linear(configs.d_model, configs.c_out, bias=True)\n        elif configs.task_name == 'classification':\n            self.act = F.gelu\n            self.dropout = nn.Dropout(configs.dropout)\n            self.projection = nn.Linear(\n                configs.d_model * configs.seq_len, configs.num_class\n            )\n\n    def forward(\n        self,\n        task_name,\n        encoder_output=None,\n        decoder_output=None,\n        x_mark_enc=None,\n        mean_enc=None,\n        std_enc=None,\n    ):\n        if task_name in ('long_term_forecast', 'short_term_forecast'):\n            if decoder_output is None:\n                raise ValueError('Forecast tasks require decoder_output')\n            output = decoder_output\n            if task_name == 'short_term_forecast':\n                if mean_enc is None or std_enc is None:\n                    raise ValueError(\n                        'short_term_forecast requires mean_enc and std_enc'\n                    )\n                output = output * std_enc + mean_enc\n            return output[:, -self.pred_len:, :]\n\n        if task_name in ('imputation', 'anomaly_detection'):\n            if encoder_output is None:\n                raise ValueError('Encoder output is required for this task')\n            return self.projection(encoder_output)\n\n        if task_name == 'classification':\n            if encoder_output is None or x_mark_enc is None:\n                raise ValueError(\n                    'Classification requires encoder_output and x_mark_enc'\n                )\n            output = self.act(encoder_output)\n            output = self.dropout(output)\n            output = output * x_mark_enc.unsqueeze(-1)\n            output = output.reshape(output.shape[0], -1)\n            return self.projection(output)\n\n        return None\n"
+    },
+    {
+      "path": "model.py",
+      "content": "import torch.nn as nn\n\nfrom preprocessing import Preprocessing\nfrom embedding_tokenization import DataEmbedding\nfrom encoder import EncoderComponent\nfrom decoder import DecoderComponent, IdentityDecoder\nfrom postprocessing import Postprocessing\n\n\nclass Model(nn.Module):\n    \"\"\"Assembly of the five fixed Informer component slots.\"\"\"\n\n    def __init__(self, configs):\n        super().__init__()\n        self.task_name = configs.task_name\n        self.pred_len = configs.pred_len\n\n        self.preprocessing = Preprocessing()\n        self.enc_embedding = DataEmbedding(\n            configs.enc_in,\n            configs.d_model,\n            configs.embed,\n            configs.freq,\n            configs.dropout,\n        )\n\n        is_forecast = self.task_name in (\n            'long_term_forecast',\n            'short_term_forecast',\n        )\n        self.dec_embedding = (\n            DataEmbedding(\n                configs.dec_in,\n                configs.d_model,\n                configs.embed,\n                configs.freq,\n                configs.dropout,\n            )\n            if is_forecast\n            else None\n        )\n\n        self.encoder = EncoderComponent(configs)\n        self.decoder = (\n            DecoderComponent(configs) if is_forecast else IdentityDecoder()\n        )\n        self.postprocessing = Postprocessing(configs)\n\n    def forward(\n        self,\n        x_enc,\n        x_mark_enc,\n        x_dec,\n        x_mark_dec,\n        mask=None,\n    ):\n        x_enc, mean_enc, std_enc = self.preprocessing(\n            x_enc, self.task_name\n        )\n        encoder_output, _ = self.encoder(\n            self.enc_embedding(x_enc, x_mark_enc), attn_mask=None\n        )\n\n        decoder_output = None\n        if self.task_name in (\n            'long_term_forecast',\n            'short_term_forecast',\n        ):\n            decoder_input = self.dec_embedding(x_dec, x_mark_dec)\n            decoder_output = self.decoder(\n                decoder_input,\n                encoder_output,\n                x_mask=None,\n                cross_mask=None,\n            )\n        else:\n            self.decoder(\n                encoder_output,\n                encoder_output,\n                x_mask=None,\n                cross_mask=None,\n            )\n\n        return self.postprocessing(\n            task_name=self.task_name,\n            encoder_output=encoder_output,\n            decoder_output=decoder_output,\n            x_mark_enc=x_mark_enc,\n            mean_enc=mean_enc,\n            std_enc=std_enc,\n        )\n"
+    }
+  ],
+  "components": [
+    {
+      "name": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "按时间维和特征维执行逐样本、逐变量均值-方差归一化；仅 short_term_forecast 启用",
+      "files": [
+        "preprocessing.py"
+      ],
+      "source_location": "Informer.py: short_forecast()",
+      "input_spec": "x_enc: [B, L_enc, E]，原始编码输入；task_name: str。",
+      "output_spec": "三元组 (x_enc_processed, mean_enc, std_enc)。非 short_term_forecast 时为 (x_enc, None, None)；short_term_forecast 时为 ([B, L_enc, E], [B,1,E], [B,1,E])。",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "该组件没有训练参数或持久缓冲区。",
+        "mean_enc 和 std_enc 均在计算后 detach，不参与反向传播。",
+        "非短期预测分支执行真实的恒等透传，不伪造归一化参数。"
+      ],
+      "rationale": "独立保留短期预测分支特有的批次级 RevIN 风格归一化统计量。统计量通过旁路状态直接交给 postprocessing 做反归一化。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "class_name": "DataEmbedding",
+      "dimension": "将变量维度映射到 d_model，并在序列 token 维度叠加位置及可选时间标记",
+      "files": [
+        "embedding_tokenization.py"
+      ],
+      "source_location": "Embed.py: TokenEmbedding, PositionalEmbedding, TemporalEmbedding, TimeFeatureEmbedding, DataEmbedding",
+      "input_spec": "x: [B, L, C_in]；x_mark: [B, L, T] 或 None。编码器和解码器分别调用独立 DataEmbedding 实例。",
+      "output_spec": "embedded_sequence: [B, L, d_model]。",
+      "weight_mapping": {
+        "enc_embedding.value_embedding.tokenConv.weight": "enc_embedding.value_embedding.tokenConv.weight",
+        "enc_embedding.position_embedding.pe": "enc_embedding.position_embedding.pe",
+        "enc_embedding.temporal_embedding.*": "enc_embedding.temporal_embedding.*",
+        "dec_embedding.value_embedding.tokenConv.weight": "dec_embedding.value_embedding.tokenConv.weight",
+        "dec_embedding.position_embedding.pe": "dec_embedding.position_embedding.pe",
+        "dec_embedding.temporal_embedding.*": "dec_embedding.temporal_embedding.*"
+      },
+      "adapter_notes": [
+        "dec_embedding 只在 long_term_forecast 和 short_term_forecast 路径实例化。",
+        "x_mark=None 时只叠加数值嵌入和固定位置编码；x_mark 非 None 时先叠加时间嵌入。",
+        "位置编码以固定缓冲区保存，不参与训练；时间嵌入参数随模型训练。"
+      ],
+      "rationale": "保持原 Informer 的逐时间点 token 卷积，不引入未被 Model 使用的 inverted、wo_pos 或 patch 嵌入。"
+    },
+    {
+      "name": "encoder",
+      "class_name": "EncoderComponent",
+      "dimension": "d_model 隐空间中的 ProbAttention 自注意力、逐位置前馈残差和可选时间长度蒸馏",
+      "files": [
+        "encoder.py"
+      ],
+      "source_location": "Informer.py: Encoder construction；Transformer_EncDec.py: Encoder, EncoderLayer, ConvLayer；SelfAttention_Family.py: AttentionLayer, ProbAttention",
+      "input_spec": "x: [B, L_enc, d_model]；attn_mask=None。",
+      "output_spec": "encoder_hidden: [B, L_enc_out, d_model] 和 attentions 列表；output_attention=False 时列表元素为 None。",
+      "weight_mapping": {
+        "encoder.attn_layers.*.attention.query_projection.*": "encoder.attn_layers.*.attention.query_projection.*",
+        "encoder.attn_layers.*.attention.key_projection.*": "encoder.attn_layers.*.attention.key_projection.*",
+        "encoder.attn_layers.*.attention.value_projection.*": "encoder.attn_layers.*.attention.value_projection.*",
+        "encoder.attn_layers.*.attention.out_projection.*": "encoder.attn_layers.*.attention.out_projection.*",
+        "encoder.attn_layers.*.conv1.*": "encoder.attn_layers.*.conv1.*",
+        "encoder.attn_layers.*.conv2.*": "encoder.attn_layers.*.conv2.*",
+        "encoder.attn_layers.*.norm1.*": "encoder.attn_layers.*.norm1.*",
+        "encoder.attn_layers.*.norm2.*": "encoder.attn_layers.*.norm2.*",
+        "encoder.conv_layers.*.downConv.*": "encoder.conv_layers.*.downConv.*",
+        "encoder.conv_layers.*.norm.*": "encoder.conv_layers.*.norm.*",
+        "encoder.norm.*": "encoder.norm.*"
+      },
+      "adapter_notes": [
+        "启用 distil 且 task_name 包含 forecast 时，在中间注意力层后串联 ConvLayer；其输出时间长度变短，并作为下一注意力层的输入。",
+        "残差接线为 x + dropout(attention(x))，随后为 x + dropout(FFN(norm(x)))。",
+        "最终 LayerNorm 位于全部编码层之后。",
+        "ProbAttention 对采样键分数执行稀疏 top-u 查询选择；因果仅用于解码器自注意力。"
+      ],
+      "rationale": "保留 Informer 的 ProbAttention 主干及可选蒸馏路径，不以 FullAttention 或其他注意力实现替换。"
+    },
+    {
+      "name": "decoder",
+      "class_name": "DecoderComponent; IdentityDecoder",
+      "dimension": "解码 token 的因果自注意力、与编码记忆的交叉注意力、逐位置前馈残差和最终输出投影",
+      "files": [
+        "decoder.py"
+      ],
+      "source_location": "Informer.py: Decoder construction、long_forecast()、short_forecast()；Transformer_EncDec.py: Decoder, DecoderLayer；SelfAttention_Family.py: AttentionLayer, ProbAttention",
+      "input_spec": "预测任务输入 x: [B, L_dec, d_model] 和 cross: [B, L_enc_out, d_model]；非预测任务由 IdentityDecoder 接收 encoder_output 并原样返回。",
+      "output_spec": "预测任务输出 decoded_output: [B, L_dec, c_out]；非预测任务为恒等透传 [B, L_enc_out, d_model]，该返回值不进入任务输出。",
+      "weight_mapping": {
+        "decoder.layers.*.self_attention.query_projection.*": "decoder.layers.*.self_attention.query_projection.*",
+        "decoder.layers.*.self_attention.key_projection.*": "decoder.layers.*.self_attention.key_projection.*",
+        "decoder.layers.*.self_attention.value_projection.*": "decoder.layers.*.self_attention.value_projection.*",
+        "decoder.layers.*.self_attention.out_projection.*": "decoder.layers.*.self_attention.out_projection.*",
+        "decoder.layers.*.cross_attention.query_projection.*": "decoder.layers.*.cross_attention.query_projection.*",
+        "decoder.layers.*.cross_attention.key_projection.*": "decoder.layers.*.cross_attention.key_projection.*",
+        "decoder.layers.*.cross_attention.value_projection.*": "decoder.layers.*.cross_attention.value_projection.*",
+        "decoder.layers.*.cross_attention.out_projection.*": "decoder.layers.*.cross_attention.out_projection.*",
+        "decoder.layers.*.conv1.*": "decoder.layers.*.conv1.*",
+        "decoder.layers.*.conv2.*": "decoder.layers.*.conv2.*",
+        "decoder.layers.*.norm1.*": "decoder.layers.*.norm1.*",
+        "decoder.layers.*.norm2.*": "decoder.layers.*.norm2.*",
+        "decoder.layers.*.norm3.*": "decoder.layers.*.norm3.*",
+        "decoder.norm.*": "decoder.norm.*",
+        "decoder.projection.*": "decoder.projection.*"
+      },
+      "adapter_notes": [
+        "仅 long_term_forecast 和 short_term_forecast 实例化带参数的 DecoderComponent。",
+        "插补、异常检测和分类使用 IdentityDecoder，权重映射为空且执行真实恒等张量操作。",
+        "每层顺序为因果自注意力残差、非因果交叉注意力残差、前馈残差；cross 的序列长度可因 encoder 蒸馏而与 x_dec 不同。",
+        "最终顺序为 LayerNorm 后 Linear(d_model, c_out)。"
+      ],
+      "rationale": "预测路径保留显式 Informer Decoder；非预测任务不借用投影头伪装 Decoder，而是明确执行 no-op。"
+    },
+    {
+      "name": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "任务特定线性输出头、短期预测反归一化、预测时间步裁剪和分类展平",
+      "files": [
+        "postprocessing.py"
+      ],
+      "source_location": "Informer.py: forward()、short_forecast()、imputation()、anomaly_detection()、classification()；Transformer_EncDec.py: Decoder.forward()",
+      "input_spec": "预测任务需要 decoder_output: [B,L_dec,c_out]，短期预测还需 mean_enc/std_enc: [B,1,E]；插补和异常检测需要 encoder_output: [B,L_enc_out,d_model]；分类需要 encoder_output: [B,L_enc,d_model] 和 x_mark_enc: [B,L_enc]。",
+      "output_spec": "long_term_forecast/short_term_forecast: [B,pred_len,c_out]；imputation/anomaly_detection: [B,L_enc_out,c_out]；classification: [B,num_class]；未知任务返回 None。",
+      "weight_mapping": {
+        "postprocessing.projection.weight": "projection.weight",
+        "postprocessing.projection.bias": "projection.bias"
+      },
+      "adapter_notes": [
+        "imputation 和 anomaly_detection 共享同一 Linear(d_model,c_out) 结构，但模型构造时只创建当前任务所需的一个 projection。",
+        "classification projection 的输入维度固定为 d_model * seq_len，并使用 GELU、Dropout、x_mark_enc 填充屏蔽和 reshape。",
+        "短期预测按 dec_out * std_enc + mean_enc 反归一化后裁剪最后 pred_len 步。",
+        "长期预测直接裁剪最后 pred_len 步。",
+        "原始短期预测实现要求 c_out 与统计量最后一维 E 可广播；通常应配置 c_out == enc_in。"
+      ],
+      "rationale": "将所有任务相关输出逻辑集中到末端槽位，同时保持 decoder 只负责预测隐藏序列到 c_out 的投影。"
+    }
+  ],
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=long_term_forecast",
+      "output": "x_enc_processed=x_enc, mean_enc=None, std_enc=None",
+      "adapter_note": "恒等透传。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc_processed [B,L_enc,E], x_mark_enc [B,L_enc,T]",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "使用 enc_embedding；数值、时间和位置三条信息路径相加后 Dropout。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "若 distil=true，encoder_hidden 的时间长度可能小于 L_enc。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "x_dec [B,L_dec,dec_in], x_mark_dec [B,L_dec,T]",
+      "output": "decoder_embedding [B,L_dec,d_model]",
+      "adapter_note": "使用与 enc_embedding 参数独立的 dec_embedding。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "decoder_embedding [B,L_dec,d_model], cross=encoder_hidden [B,L_enc_out,d_model]",
+      "output": "decoded_output [B,L_dec,c_out]",
+      "adapter_note": "因果自注意力和非因果交叉注意力采用并联到残差主路径，最终投影到 c_out。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "decoded_output [B,L_dec,c_out]",
+      "output": "forecast [B,pred_len,c_out]",
+      "adapter_note": "长期预测仅裁剪最后 pred_len 个时间步。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=short_term_forecast",
+      "output": "x_enc_normalized [B,L_enc,E], mean_enc [B,1,E], std_enc [B,1,E]",
+      "adapter_note": "统计量沿时间维计算并 detach。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc_normalized [B,L_enc,E], x_mark_enc [B,L_enc,T]",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "仅编码器输入被归一化；原始实现不归一化 x_dec。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "可选用蒸馏卷积压缩时间长度。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "x_dec [B,L_dec,dec_in], x_mark_dec [B,L_dec,T]",
+      "output": "decoder_embedding [B,L_dec,d_model]",
+      "adapter_note": "x_dec 保持原始尺度。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "decoder_embedding [B,L_dec,d_model], cross=encoder_hidden [B,L_enc_out,d_model]",
+      "output": "decoded_output [B,L_dec,c_out]",
+      "adapter_note": "与长期预测相同。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "decoded_output [B,L_dec,c_out], mean_enc [B,1,E], std_enc [B,1,E]",
+      "output": "forecast [B,pred_len,c_out]",
+      "adapter_note": "先执行 decoded_output * std_enc + mean_enc，再裁剪最后 pred_len 步。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=imputation",
+      "output": "x_enc_processed=x_enc, mean_enc=None, std_enc=None",
+      "adapter_note": "恒等透传。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B,L_enc,E], x_mark_enc [B,L_enc,T]",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "使用 enc_embedding。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "插补任务不启用 forecast 蒸馏。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "decoder-side input unavailable",
+      "output": "no decoder embedding",
+      "adapter_note": "插补路径不创建或调用 dec_embedding。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "encoder_hidden [B,L_enc_out,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "真实恒等 no-op；输出不参与插补预测。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "encoder_hidden [B,L_enc_out,d_model]",
+      "output": "imputed [B,L_enc_out,c_out]",
+      "adapter_note": "Linear(d_model,c_out) 直接投影编码器输出；原始 mask 参数不被 Informer 的 imputation 方法使用。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=anomaly_detection",
+      "output": "x_enc_processed=x_enc, mean_enc=None, std_enc=None",
+      "adapter_note": "恒等透传。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B,L_enc,E], x_mark=None",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "只叠加数值嵌入和位置编码。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "异常检测路径不启用 forecast 蒸馏。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "decoder-side input unavailable",
+      "output": "no decoder embedding",
+      "adapter_note": "异常检测路径不创建或调用 dec_embedding。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "encoder_hidden [B,L_enc_out,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "真实恒等 no-op；输出不参与异常检测预测。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "encoder_hidden [B,L_enc_out,d_model]",
+      "output": "reconstruction [B,L_enc_out,c_out]",
+      "adapter_note": "Linear(d_model,c_out) 直接投影编码器输出。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=classification",
+      "output": "x_enc_processed=x_enc, mean_enc=None, std_enc=None",
+      "adapter_note": "恒等透传。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B,L_enc,E], x_mark=None",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "分类路径不使用时间嵌入，仅使用数值嵌入和位置编码。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc,d_model]",
+      "adapter_note": "分类路径不启用 forecast 蒸馏，因此长度保持 L_enc。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "decoder-side input unavailable",
+      "output": "no decoder embedding",
+      "adapter_note": "分类路径不创建或调用 dec_embedding。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "encoder_hidden [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc,d_model]",
+      "adapter_note": "真实恒等 no-op；输出不参与分类。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "encoder_hidden [B,L_enc,d_model], x_mark_enc [B,L_enc]",
+      "output": "classification logits [B,num_class]",
+      "adapter_note": "执行 GELU、Dropout、x_mark_enc.unsqueeze(-1) 填充屏蔽、B*L*d_model 到 B*(L*d_model) 的重排以及分类 Linear。"
+    }
+  ],
+  "notes": "实现严格对应原 Informer 的五个固定槽位。preprocessing 是唯一跨槽位旁路状态的来源：短期预测的 mean_enc/std_enc 从 preprocessing 直接传给 postprocessing。decoder 的非预测路径使用 IdentityDecoder 做真实恒等透传，不创建虚假网络参数；相应地，这些任务下的组装模型不会包含原源码中虽被构造但从未调用的 decoder 权重，checkpoint 加载时应忽略这些未使用参数。encoder、decoder 和 embedding 的参数路径按原始 Model 属性名保留，postprocessing.projection 需要从原始 projection.* 重命名映射。为避免依赖原项目未提供的 utils.masking 和 reformer_pytorch，encoder.py 内实现了 ProbAttention 所需的稀疏采样和因果掩码，且没有注入 FullAttention、DSAttention、ReformerLayer、TwoStageAttentionLayer、inverted embedding、wo_pos embedding 或 patch embedding。源码中的 x_dec 仅在预测任务使用；插补、异常检测和分类路径均要求 x_dec/x_mark_dec 为可忽略的占位参数。短期预测反归一化沿用原实现的特征维广播语义，因此配置应满足 c_out == enc_in。"
+}

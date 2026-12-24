@@ -1,0 +1,212 @@
+{
+  "layer1_slots": {
+    "preprocessing": {
+      "slot": "preprocessing",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "s_init_shape",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": null,
+      "note": ""
+    },
+    "embedding_tokenization": {
+      "slot": "embedding_tokenization",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "enc_emb",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_emb",
+          "expected_shape": [
+            2,
+            72,
+            64
+          ],
+          "got_shape": [
+            2,
+            72,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 6,
+        "mapped": 6,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "encoder": {
+      "slot": "encoder",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "enc_out",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 26,
+        "mapped": 26,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "decoder": {
+      "slot": "decoder",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "dec_s",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_t",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 27,
+        "mapped": 27,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "postprocessing": {
+      "slot": "postprocessing",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "add+slice",
+          "expected_shape": [
+            2,
+            24,
+            7
+          ],
+          "got_shape": [
+            2,
+            24,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 0,
+        "mapped": 0,
+        "unmapped": []
+      },
+      "note": ""
+    }
+  },
+  "layer2_reassembly": {
+    "checkpoint": "end_to_end_reassembly",
+    "expected_shape": [
+      2,
+      24,
+      7
+    ],
+    "got_shape": [
+      2,
+      24,
+      7
+    ],
+    "shape_ok": true,
+    "max_abs": 0.0,
+    "allclose": true
+  },
+  "note": "同步了 FourierBlock 随机频率采样索引 index/index_q/index_kv",
+  "model_key": "fedformer",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\fedformer_20261218_173416",
+  "status": "OK"
+}

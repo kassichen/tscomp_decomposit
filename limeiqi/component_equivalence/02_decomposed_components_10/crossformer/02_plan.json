@@ -1,0 +1,205 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "B=批大小，D=变量数，L=输入时间长度，L_pad=按12对齐后的输入长度",
+      "source_location": "Crossformer.py: Model.__init__、forecast、imputation、anomaly_detection、classification；Embed.py: PatchEmbedding.__init__/forward",
+      "input_spec": "x_enc: [B, seq_len, D]",
+      "output_spec": "补齐后的连续时序: [B, D, pad_in_len]，其中 pad_in_len=ceil(seq_len/12)*12；数值补齐由 ReplicationPad1d 完成",
+      "weight_source": [
+        "无参数或可训练权重；仅使用固定的 seg_len=12 和 ReplicationPad1d"
+      ],
+      "rationale": "负责将输入从批次时序布局转换为变量优先布局，并通过右端复制补齐保证可以按固定长度完整分段。模型未实现均值方差归一化、趋势分解或频域预处理，x_mark_enc 也不参与该槽位。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "S_in=输入片段数，d_model=隐藏维度，R=片段长度=12",
+      "source_location": "Embed.py: PatchEmbedding.forward、PositionalEmbedding；Crossformer.py: enc_value_embedding、enc_pos_embedding、pre_norm",
+      "input_spec": "补齐时序: [B, D, pad_in_len]",
+      "output_spec": "编码器输入: [B, D, S_in, d_model]，其中 S_in=pad_in_len/12",
+      "weight_source": [
+        "PatchEmbedding.value_embedding: Linear(12, d_model, bias=False)",
+        "PatchEmbedding.position_embedding: 固定正弦位置编码缓冲区",
+        "Crossformer.enc_pos_embedding: 可学习参数 [1, D, S_in, d_model]",
+        "Crossformer.pre_norm: LayerNorm(d_model)"
+      ],
+      "rationale": "以 patch_len=12、stride=12 做无重叠分块，将每个12点片段线性投影为 token，并叠加片段级正弦位置编码、变量/片段级可学习位置参数和预归一化。该粗粒度槽位包含所有直接构成编码器输入表示的源码对象。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "S_l=第l尺度片段数，d_model=隐藏维度，factor=每个片段的router数量",
+      "source_location": "Crossformer.py: encoder；Crossformer_EncDec.py: Encoder、scale_block、SegMerging；SelfAttention_Family.py: TwoStageAttentionLayer、AttentionLayer、FullAttention",
+      "input_spec": "编码器 token: [B, D, S_in, d_model]",
+      "output_spec": "多尺度列表 enc_out: [enc_out_0, ..., enc_out_{e_layers}]，第l项通常为 [B, D, ceil(S_in/2^l), d_model]；最终尺度片段数与 out_seg_num 对齐",
+      "weight_source": [
+        "各 scale_block 的 SegMerging: LayerNorm(win_size*d_model) 与 Linear(win_size*d_model, d_model)",
+        "各 TwoStageAttentionLayer 的 time_attention、dim_sender、dim_receiver: AttentionLayer 中的 Q/K/V/输出线性投影",
+        "各 TwoStageAttentionLayer 的 router: 可学习参数 [seg_num, factor, d_model]",
+        "各 TwoStageAttentionLayer 的 MLP1、MLP2: Linear(d_model,d_ff)、GELU、Linear(d_ff,d_model)",
+        "各 TwoStageAttentionLayer 的 norm1 至 norm4: LayerNorm(d_model)"
+      ],
+      "rationale": "encoder 串行执行尺度块：首块保持时间分辨率，后续块先合并相邻片段再计算两阶段注意力。TSA先进行每个变量内的跨时间全注意力，再通过可学习router执行变量汇聚与分发。每个尺度块的输出均被保留，供预测解码器进行多尺度交叉注意。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "S_out=输出片段数，D=变量数，d_model=隐藏维度，R=片段长度=12",
+      "source_location": "Crossformer.py: dec_pos_embedding、decoder、forecast；Crossformer_EncDec.py: Decoder、DecoderLayer；SelfAttention_Family.py: TwoStageAttentionLayer、AttentionLayer、FullAttention",
+      "input_spec": "解码查询: [B, D, S_out, d_model]；逐层交叉注意键值: enc_out[i]: [B, D, S_i, d_model]",
+      "output_spec": "未裁剪预测: [B, S_out*12, D]，其中 S_out=pad_out_len/12",
+      "weight_source": [
+        "Crossformer.dec_pos_embedding: 可学习参数 [1, D, S_out, d_model]",
+        "各 DecoderLayer.self_attention: TwoStageAttentionLayer 的注意力投影、router、MLP和LayerNorm",
+        "各 DecoderLayer.cross_attention: AttentionLayer 的 Q/K/V/输出线性投影",
+        "各 DecoderLayer.MLP1: Linear(d_model,d_model)、GELU、Linear(d_model,d_model)",
+        "各 DecoderLayer.linear_pred: Linear(d_model, 12)",
+        "各 DecoderLayer.norm1、norm2: LayerNorm(d_model)"
+      ],
+      "rationale": "预测任务使用显式多尺度解码器：可学习输出位置提供查询，每层先进行两阶段自注意力，再与对应编码尺度执行全交叉注意，局部12点预测由各层预测头相加得到。该组件仅在长短期预测分支执行；在插补、异常检测和分类分支中必须视为 no_op，不能由预测头替代。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "任务相关输出长度；预测为pred_len，插补和异常检测为seq_len，分类为num_class",
+      "source_location": "Crossformer.py: head、flatten、dropout、projection、forecast、imputation、anomaly_detection、classification、forward；models.PatchTST.py: FlattenHead",
+      "input_spec": "预测任务: dec_out: [B, pad_out_len, D]；插补和异常检测: enc_out[-1]: [B, D, out_seg_num, d_model]；分类: enc_out[-1]: [B, D, out_seg_num, d_model]",
+      "output_spec": "长短期预测: [B, pred_len, D]；插补: [B, seq_len, D]；异常检测: [B, seq_len, D]；分类: [B, num_class]",
+      "weight_source": [
+        "插补和异常检测的 Crossformer.head: FlattenHead 的可训练参数，具体内部结构未由所给源码展开",
+        "分类的 Crossformer.projection: Linear(head_nf*enc_in, num_class)",
+        "分类的 Crossformer.dropout: 无参数 Dropout",
+        "预测任务的输出裁剪和 reshape: 无参数操作"
+      ],
+      "rationale": "统一容纳任务专用输出头和最终形状变换。预测分支裁掉为片段对齐添加的尾部；插补和异常检测分支使用 FlattenHead；分类分支展平末级编码表示并投影。模型没有反归一化、趋势恢复或额外的预测到编码器残差。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "preprocessing：输入时轴转换与右端复制补齐",
+      "disposition": "merge_into",
+      "target": "preprocessing",
+      "reason": "输入permute和ReplicationPad1d共同完成进入分块前的布局转换与固定长度对齐，应保持为一个粗粒度预处理组件。"
+    },
+    {
+      "name": "embedding_tokenization：非重叠分段、线性投影与双层位置表示",
+      "disposition": "merge_into",
+      "target": "embedding_tokenization",
+      "reason": "PatchEmbedding、片段位置编码、enc_pos_embedding和pre_norm共同定义编码器输入表示，不再进一步拆成独立槽位。"
+    },
+    {
+      "name": "encoder：分层尺度编码与两阶段跨时间/跨变量注意力",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "尺度块、片段合并和两阶段注意力构成单一的多尺度编码主组件；其内部细节留给后续反馈驱动。"
+    },
+    {
+      "name": "decoder：显式多尺度交叉注意解码（仅预测任务执行）",
+      "disposition": "merge_into",
+      "target": "decoder",
+      "reason": "Decoder、DecoderLayer、TSA、自注意力和全交叉注意共同实现预测分支的显式解码；非预测任务在该槽位执行no_op。"
+    },
+    {
+      "name": "postprocessing：任务专用预测头、输出重排与长度裁剪",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "预测长度裁剪、FlattenHead、分类投影、Dropout和输出reshape均属于最终输出阶段。"
+    },
+    {
+      "name": "通用DataEmbedding与时间标记嵌入",
+      "disposition": "reject_glue",
+      "target": "",
+      "reason": "CROSSFORMER使用PatchEmbedding而非通用DataEmbedding，且预测路径不消费x_mark_enc或x_dec；将时间嵌入强行接入会改变当前实现语义。"
+    },
+    {
+      "name": "均值方差归一化与反归一化",
+      "disposition": "reject_glue",
+      "target": "",
+      "reason": "所给源码没有归一化、实例标准化或反归一化操作。"
+    },
+    {
+      "name": "趋势分解与趋势恢复",
+      "disposition": "reject_glue",
+      "target": "",
+      "reason": "模型未实现趋势分解、趋势分支或趋势恢复。"
+    },
+    {
+      "name": "频域变换与频域特征融合",
+      "disposition": "reject_glue",
+      "target": "",
+      "reason": "模型主链路只包含分块、时序注意力和变量注意力，没有FFT、频域投影或频谱融合。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "x_enc: [B, seq_len, D]",
+      "output_to": "embedding_tokenization",
+      "note": "执行x_enc.permute(0,2,1)，并在时间轴右端复制补齐到pad_in_len。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing: [B, D, pad_in_len]",
+      "output_to": "encoder",
+      "note": "执行12点无重叠分块、Linear投影、正弦片段位置编码、enc_pos_embedding叠加和pre_norm，输出[B,D,S_in,d_model]。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization: [B, D, S_in, d_model]",
+      "output_to": "decoder（预测任务）或postprocessing（非预测任务）",
+      "note": "首尺度块直接执行TSA，后续尺度块先执行SegMerging再执行TSA。Encoder保存输入及各尺度块输出；TSA内部存在时间注意力残差、变量router汇聚/分发残差以及两个MLP残差分支。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "encoder的enc_out列表 + dec_pos_embedding",
+      "output_to": "postprocessing（预测任务）",
+      "note": "条件分支：仅long_term_forecast和short_term_forecast执行。DecoderLayer逐层使用enc_out[i]进行交叉注意；cross-attention输出以x+dropout(tmp)形成残差，MLP以norm1(x)+MLP(norm1(x))形成残差，各层linear_pred结果并联相加。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "无",
+      "output_to": "无",
+      "note": "条件分支的no_op：imputation、anomaly_detection和classification不调用Decoder，不得用FlattenHead或分类投影冒充decoder。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "decoder输出（预测任务）或encoder末级enc_out[-1]（非预测任务）",
+      "output_to": "模型输出",
+      "note": "预测任务裁剪为最后pred_len个点；插补和异常检测使用FlattenHead；分类使用flatten、Dropout和Linear投影。后处理不反向连接encoder，也不包含反归一化或趋势恢复。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "通用TokenEmbedding、DataEmbedding和TemporalEmbedding接线",
+      "reason": "这些类虽存在于Embed.py，但CROSSFORMER主路径没有实例化或调用它们。"
+    },
+    {
+      "name": "x_mark_enc、x_mark_dec和x_dec的显式消费",
+      "reason": "给定实现中这些参数只经接口传入，实际计算没有使用；预测查询由dec_pos_embedding独立生成。"
+    },
+    {
+      "name": "均值方差归一化及反归一化",
+      "reason": "源码不存在对应操作。"
+    },
+    {
+      "name": "趋势分解和趋势恢复",
+      "reason": "源码不存在对应操作。"
+    },
+    {
+      "name": "频域处理",
+      "reason": "源码不存在FFT、频谱嵌入或频域融合。"
+    },
+    {
+      "name": "将FlattenHead或分类projection定义为decoder",
+      "reason": "这些对象只消费编码器末级表示并生成任务输出，属于postprocessing；在非预测任务中decoder必须明确为no_op。"
+    },
+    {
+      "name": "把DSAttention、ProbAttention或ReformerLayer接入CROSSFORMER主链路",
+      "reason": "当前主路径使用FullAttention和TwoStageAttentionLayer；其他注意力实现未被调用。"
+    }
+  ],
+  "summary": "固定槽位按实际主链路装配为preprocessing、embedding_tokenization、encoder、decoder和postprocessing。预测任务走完整五槽位链路；插补、异常检测和分类跳过decoder，其中decoder必须明确为no_op。模型以12点无重叠片段和多尺度TSA编码为核心，预测分支通过可学习解码查询及逐层交叉注意生成结果；所有任务输出均由postprocessing统一重排、裁剪或投影。"
+}

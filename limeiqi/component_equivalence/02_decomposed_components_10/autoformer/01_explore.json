@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "preprocessing",
+      "source_location": "Autoformer.py: forecast() 中 series_decomp(x_enc)、mean/zeros 构造；Autoformer_EncDec.py: moving_avg.forward()、series_decomp.forward()",
+      "description": "在主网络计算前对编码输入进行移动平均分解，将原始序列拆分为季节项和趋势项，并显式初始化解码器的季节输入与趋势输入。移动平均在序列两端复制边界值，stride=1；不包含均值方差归一化。对于预测任务，趋势初始化由编码序列最后 label_len 个趋势值与编码序列均值复制 pred_len 次拼接而成，季节初始化由编码序列最后 label_len 个季节值与 pred_len 个零拼接而成。",
+      "stage": "输入预处理与分解",
+      "dimension": "输入序列长度、预测长度、标签长度和输入变量维度",
+      "input_spec": "x_enc: [B, L, D_in]；pred_len: 标量；label_len: 标量；x_dec: [B, L_dec, D_in]（用于确定初始化张量的变量维度）",
+      "output_spec": "seasonal_init: [B, label_len + pred_len, D_in]；trend_init: [B, label_len + pred_len, D_in]；mean: [B, pred_len, D_in]；zeros: [B, pred_len, D_in]",
+      "confidence": 0.99
+    },
+    {
+      "name": "embedding_tokenization",
+      "source_location": "Autoformer.py: enc_embedding、dec_embedding 的构造及 forecast()；Embed.py: DataEmbedding_wo_pos、TokenEmbedding、TemporalEmbedding、TimeFeatureEmbedding",
+      "description": "使用 DataEmbedding_wo_pos 将原始数值序列映射到 d_model 维内部表示。TokenEmbedding 通过 kernel_size=3、circular padding 的 Conv1d 沿时间维进行局部特征投影；当存在时间标记时，叠加固定或可学习的 TemporalEmbedding，或在 timeF 模式下使用线性层映射时间特征。该实现显式移除了位置编码，因此没有将 PositionalEmbedding 叠加到数值表示上。",
+      "stage": "输入表示与 tokenization",
+      "dimension": "时间维 token 序列，隐藏维度 d_model",
+      "input_spec": "编码任务：x_enc: [B, L, D_in]，x_mark_enc: [B, L, M] 或 None；预测任务：seasonal_init: [B, label_len + pred_len, D_in]，x_mark_dec: [B, label_len + pred_len, M] 或 None",
+      "output_spec": "编码表示 enc_out: [B, L, d_model]；解码表示 dec_out: [B, label_len + pred_len, d_model]",
+      "confidence": 0.99
+    },
+    {
+      "name": "encoder",
+      "source_location": "Autoformer.py: self.encoder、forecast()/imputation()/anomaly_detection()/classification()；Autoformer_EncDec.py: EncoderLayer、Encoder；AutoCorrelation.py: AutoCorrelation、AutoCorrelationLayer",
+      "description": "主编码主干为多层 EncoderLayer。每层先执行 AutoCorrelationLayer 自相关聚合，再以残差形式加入输入，随后进行移动平均分解；季节残差经过 1x1 卷积、激活、Dropout 和反向 1x1 卷积形成前馈增量，再经过第二次分解输出。AutoCorrelation 通过 FFT 计算查询和键的周期相关性，选择 top-k 时间延迟并对 value 进行延迟聚合。Encoder 末尾使用 my_Layernorm 对季节表示进行按时间维去均值归一化。",
+      "stage": "编码主干与周期依赖建模",
+      "dimension": "多头隐藏维度 d_model，序列长度 L",
+      "input_spec": "x: [B, L, d_model]；内部查询、键和值均由 AutoCorrelationLayer 的线性投影产生，形状为 [B, L, H, d_model // H]",
+      "output_spec": "编码季节表示: [B, L, d_model]；attns: 列表形式，每层通常为 None（output_attention=False）",
+      "confidence": 0.99
+    },
+    {
+      "name": "decoder",
+      "source_location": "Autoformer.py: self.decoder 与 forecast()；Autoformer_EncDec.py: DecoderLayer、Decoder",
+      "description": "仅在 long_term_forecast 和 short_term_forecast 任务中存在显式 Decoder。DecoderLayer 依次执行季节分量自相关解码、对编码输出的跨自相关解码、趋势分量累积，以及季节分支的前馈增强。每层内部的三次分解产生 trend1、trend2、trend3，三者相加后通过 3 通道 circular padding 的卷积投影到 c_out，作为该层残差趋势。Decoder 在层间持续累加 residual_trend，并最终对季节表示执行 my_Layernorm 和线性投影。对于 imputation、anomaly_detection、classification，源码没有显式 Decoder，对应阶段为 no_op。",
+      "stage": "显式解码与跨序列依赖建模",
+      "dimension": "解码序列长度 label_len + pred_len，季节隐藏维度 d_model，输出变量维度 c_out",
+      "input_spec": "解码季节输入 x: [B, L_dec, d_model]；编码器上下文 cross: [B, L, d_model]；初始趋势 trend: [B, L_dec, D_in]",
+      "output_spec": "季节输出 x: [B, L_dec, c_out]；累积趋势输出 trend: [B, L_dec, c_out]",
+      "confidence": 0.99
+    },
+    {
+      "name": "postprocessing",
+      "source_location": "Autoformer.py: forecast() 的 final 与 forward()；Autoformer.py: imputation()、anomaly_detection()、classification()；Autoformer_EncDec.py: Decoder.forward() 的 projection",
+      "description": "预测任务中，Decoder 的季节投影结果与跨层累积的趋势结果相加完成趋势恢复，然后 forward() 裁剪最后 pred_len 个时间步作为最终预测。其他任务使用任务特定的预测头：插补和异常检测将编码表示投影到 c_out；分类先应用 GELU、Dropout，并用 x_mark_enc 对 padding 表示置零，再展平时间维和隐藏维后投影到 num_class。",
+      "stage": "输出投影、趋势恢复与输出整理",
+      "dimension": "输出时间长度、输出变量维度或类别维度",
+      "input_spec": "预测：dec_out: [B, L_dec, c_out]；trend_part: [B, L_dec, c_out]；插补/异常检测：enc_out: [B, L, d_model]；分类：enc_out: [B, L, d_model]，x_mark_enc: [B, L, M]",
+      "output_spec": "预测： [B, pred_len, c_out]；插补： [B, L, c_out]；异常检测： [B, L, c_out]；分类： [B, num_class]",
+      "confidence": 0.98
+    }
+  ],
+  "forward_walkthrough": "1. 预测任务首先在 forecast() 中对 x_enc 执行移动平均 series_decomp，得到 seasonal_init 和 trend_init；趋势项拼接历史 label_len 段和编码序列均值，季节项拼接历史 label_len 段和 pred_len 个零。2. enc_embedding 将 x_enc 映射为 [B, L, d_model]，并与可选时间特征融合后进入 Encoder。3. Encoder 的每层通过 AutoCorrelationLayer 进行 FFT 周期相关、top-k 延迟选择和时间延迟聚合，输出以残差加入输入；随后进行分解、前馈卷积增强和再次分解，输出季节编码表示。4. dec_embedding 将 seasonal_init 映射为 [B, label_len + pred_len, d_model] 并加入可选时间特征。5. DecoderLayer 先进行自相关季节解码，再以编码器输出作为 cross 进行跨自相关；每次分解产生的趋势分量被本层求和并跨层累积，季节分量经过前馈增强后输出。6. Decoder 最终对季节表示归一化并投影到 c_out，forecast() 将其与累计趋势相加，随后 forward() 裁剪最后 pred_len 步，得到 [B, pred_len, c_out]。7. 非预测任务不经过 Decoder：imputation 和 anomaly_detection 直接将编码表示投影到 c_out；classification 对编码表示执行 GELU、Dropout、padding 置零、展平后分类。对于插补、异常检测和分类任务，解码槽位为 no_op。",
+  "summary": "Autoformer 实现了五段式数据流：预测前的移动平均趋势-季节分解、无显式位置编码的数值与时间特征嵌入、基于 FFT 周期相关和时间延迟聚合的渐进式分解 Encoder、显式自相关-跨自相关 Decoder，以及趋势恢复、任务特定预测头和最终裁剪。非预测任务复用 Encoder，但不构造显式 Decoder。主要跨槽位残差接线包括 Encoder 自相关输出的残差相加、Decoder 季节输入的残差更新、trend1+trend2+trend3 的层内趋势累积以及 Decoder 层间趋势累积。"
+}

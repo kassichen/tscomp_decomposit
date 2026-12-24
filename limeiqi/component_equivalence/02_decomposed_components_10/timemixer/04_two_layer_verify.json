@@ -1,0 +1,211 @@
+{
+  "layer1_slots": {
+    "preprocessing": {
+      "slot": "preprocessing",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "emb_scale0_in",
+          "expected_shape": [
+            14,
+            96,
+            64
+          ],
+          "got_shape": [
+            14,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 6,
+        "mapped": 6,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "embedding_tokenization": {
+      "slot": "embedding_tokenization",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "emb_scale0_shape",
+          "expected_shape": [
+            14,
+            96,
+            64
+          ],
+          "got_shape": [
+            14,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 2,
+        "mapped": 2,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "encoder": {
+      "slot": "encoder",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "scale_0",
+          "expected_shape": [
+            14,
+            96,
+            64
+          ],
+          "got_shape": [
+            14,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "scale_1",
+          "expected_shape": [
+            14,
+            48,
+            64
+          ],
+          "got_shape": [
+            14,
+            48,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "scale_2",
+          "expected_shape": [
+            14,
+            24,
+            64
+          ],
+          "got_shape": [
+            14,
+            24,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 40,
+        "mapped": 40,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "decoder": {
+      "slot": "decoder",
+      "is_noop": true,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "noop_s0",
+          "expected_shape": [
+            14,
+            96,
+            64
+          ],
+          "got_shape": [
+            14,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": null,
+      "note": ""
+    },
+    "postprocessing": {
+      "slot": "postprocessing",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "future_mix+denorm",
+          "expected_shape": [
+            2,
+            24,
+            7
+          ],
+          "got_shape": [
+            2,
+            24,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 8,
+        "mapped": 8,
+        "unmapped": []
+      },
+      "note": ""
+    }
+  },
+  "layer2_reassembly": {
+    "checkpoint": "end_to_end_reassembly",
+    "expected_shape": [
+      2,
+      24,
+      7
+    ],
+    "got_shape": [
+      2,
+      24,
+      7
+    ],
+    "shape_ok": true,
+    "max_abs": 0.0,
+    "allclose": true
+  },
+  "model_key": "timemixer",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\timemixer_20261218_173042",
+  "status": "OK"
+}

@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "preprocessing",
+      "source_location": "TimeMixer.py: Model.__multi_scale_process_inputs, Model.pre_enc, Model.forecast, Model.imputation, Model.anomaly_detection; Autoformer_EncDec.py: series_decomp, moving_avg; StandardNorm.py: Normalize",
+      "description": "在主编码前构造多尺度输入并进行尺度归一化。max/avg/circular-conv 下采样把原始长度 L 的序列转换为层级长度 L_i≈L/w^i；每个尺度随后独立执行可逆标准化。在非 channel-independent 路径中，pre_enc 又用移动平均把归一化后的输入拆成季节残差和趋势：季节部分进入 embedding，趋势部分暂存在 x_list[1] 并在输出阶段恢复。channel-independent 路径不执行该移动平均拆分，而是在归一化后把 B×T×N 重排为 BN×T×1。imputation 分支改用基于 mask 的均值/标准差标准化；anomaly_detection 使用各尺度 Normalize，classification 不执行该尺度归一化。",
+      "stage": "输入预处理与多尺度构造",
+      "dimension": "时间多尺度层级；特征维可保持多变量，或在 channel-independent 模式下折叠为 BN×1",
+      "input_spec": "forecast/anomaly 主路径：x_enc [B,L,N]、可选 x_mark_enc [B,L,M]；imputation：x_enc [B,L,N] 与 mask [B,L,N]。下采样后的各尺度为 [B,L_i,N]，其中 L_i≈L/w^i。",
+      "output_spec": "forecast/anomaly：归一化多尺度列表；channel-independent 时各尺度为 [B*N,L_i,1]，否则为 [B,L_i,N]。非 channel-independent 的 pre_enc 额外产生每尺度季节输入 [B,L_i,N] 与趋势保存项 [B,L_i,N]。imputation 输出按观测值均值和标准差标准化的多尺度列表。",
+      "confidence": 0.98
+    },
+    {
+      "name": "embedding_tokenization",
+      "source_location": "Embed.py: TokenEmbedding, TemporalEmbedding, TimeFeatureEmbedding, DataEmbedding_wo_pos; TimeMixer.py: Model.forecast, Model.classification, Model.anomaly_detection, Model.imputation",
+      "description": "每个尺度上的数值序列通过核大小为 3、圆形填充的一维卷积 TokenEmbedding，从 c_in 个输入通道映射到 d_model 维表示。若提供时间标记，DataEmbedding_wo_pos 再将标记编码为 d_model 维并与 token 表示相加，随后应用 dropout。该实现不使用绝对位置编码；虽然类中保留了 position_embedding 属性，但 forward 路径没有调用它。channel-independent 模式下 embedding 的 c_in 被设为 1，时间标记按变量数 N 重复。",
+      "stage": "tokenization 与表示嵌入",
+      "dimension": "每个时间尺度上的 d_model 通道表示",
+      "input_spec": "非 channel-independent：数值 [B,L_i,N] 或 pre_enc 产生的季节分量 [B,L_i,N]，可选时间标记 [B,L_i,M]；channel-independent：数值 [B*N,L_i,1]，时间标记按 N 重复为 [B*N,L_i,M]。",
+      "output_spec": "编码表示列表：非 channel-independent 为每尺度 [B,L_i,d_model]，channel-independent 为每尺度 [B*N,L_i,d_model]。",
+      "confidence": 0.99
+    },
+    {
+      "name": "encoder",
+      "source_location": "TimeMixer.py: PastDecomposableMixing, DFT_series_decomp, MultiScaleSeasonMixing, MultiScaleTrendMixing, Model.pdm_blocks; Autoformer_EncDec.py: series_decomp",
+      "description": "主编码器是 e_layers 个堆叠的 PastDecomposableMixing，而不是注意力 Encoder。每个编码层先在每个尺度独立分解季节项与趋势项：moving_avg 模式通过移动平均提取趋势；dft_decomp 模式对时间维做 rFFT，屏蔽直流分量并抑制低于所选频率阈值的系数，以逆 FFT 形成季节项、原序列与季节项之差形成趋势项。非 channel-independent 模式先由 cross_layer 对季节项和趋势项进行通道混合。季节项按细到粗做 bottom-up mixing：时间轴线性降采样产生残差并加到较粗尺度。趋势项按粗到细做 top-down mixing：时间轴线性升采样产生残差并加到较细尺度。每个尺度最终合并季节与趋势；channel-independent 模式还保留编码表示的残差支路 out = original + out_cross_layer(out)。连续 e_layers 层输出等长的多尺度表示列表。",
+      "stage": "多尺度可分解混合编码主干",
+      "dimension": "跨多个时间分辨率传播，并在特征维 d_model 内分解季节/趋势",
+      "input_spec": "来自 embedding 的多尺度表示列表：每尺度 [B,L_i,d_model] 或 [B*N,L_i,d_model]。每层内部对时间维长度 L_i 执行分解和尺度间混合。",
+      "output_spec": "与输入层级对应的多尺度表示列表：每尺度 [B,L_i,d_model] 或 [B*N,L_i,d_model]。非 channel-independent 时，原始输入趋势不进入该表示输出，而是由 postprocessing 的残差路径恢复。",
+      "confidence": 0.99
+    },
+    {
+      "name": "decoder",
+      "source_location": "TimeMixer.py: Model.forecast 中对 future_multi_mixing 的调用；Model.future_multi_mixing",
+      "description": "no_op。源码没有独立的未来 latent 解码阶段，也没有 decoder block。forecast 虽然调用了名为 future_multi_mixing 的函数，但其内容仅是每个尺度上的线性预测头以及残差趋势相加，属于 postprocessing，而不是显式解码器。",
+      "stage": "解码阶段",
+      "dimension": "无",
+      "input_spec": "无独立 decoder 输入；仅接受编码器多尺度输出作为预测头输入。",
+      "output_spec": "无独立 decoder 输出；预测张量由 postprocessing 中的 future_multi_mixing 直接产生。",
+      "confidence": 1.0
+    },
+    {
+      "name": "postprocessing",
+      "source_location": "TimeMixer.py: Model.future_multi_mixing, Model.out_projection, Model.forecast, Model.classification, Model.anomaly_detection, Model.imputation; StandardNorm.py: Normalize._denormalize",
+      "description": "forecast 路径为每个尺度设置独立线性预测头，将编码表示的时间轴映射到 pred_len。非 channel-independent 路径通过 out_projection 将预测投影到 c_out，并把 pre_enc 保存的原始趋势经长度对齐和线性映射后作为残差加回；channel-independent 路径把 d_model 投影回单变量输出。所有尺度的预测在最后一维堆叠后求和，再由尺度 0 的 Normalize 执行逆归一化。imputation、anomaly_detection 和 classification 使用各自显式输出头：imputation 恢复观测均值和标准差，anomaly_detection 投影后逆归一化，classification 依次执行 GELU、dropout、掩码清零、展平和分类线性层。",
+      "stage": "预测头、输出投影、残差恢复与逆归一化",
+      "dimension": "预测时间长度 pred_len；输出通道为 c_out，channel-independent 分支投影回单通道",
+      "input_spec": "forecast：每尺度编码表示 [B,L_i,d_model] 或 [B*N,L_i,d_model]；非 channel-independent 还需预存趋势 [B,L_i,N]。imputation/anomaly/classification 分别接收各任务对应的编码输出和辅助掩码或标记。",
+      "output_spec": "forecast：每尺度预测 [B,pred_len,c_out]，堆叠求和并反归一化后输出 [B,pred_len,c_out]。imputation/anomaly_detection 输出 [B,L,c_out]；classification 输出 [B,num_class]。",
+      "confidence": 0.98
+    }
+  ],
+  "forward_walkthrough": "forecast 主路径的实际顺序为：1）x_enc [B,L,N] 经 max/avg/circular-conv 多尺度下采样得到 L_i≈L/w^i 的尺度列表；2）各尺度独立执行 Normalize；3）channel-independent 模式把各尺度重排为 [B*N,L_i,1]，否则保留 [B,L_i,N]；4）非 channel-independent 模式执行 pre_enc 移动平均分解，季节分量送入 embedding，趋势分量保存在 x_list[1]；5）TokenEmbedding 的圆形一维卷积把数值映射到 d_model 维，可选时间标记编码与之相加并 dropout；6）e_layers 个 PastDecomposableMixing 对各尺度进行季节/趋势分解、bottom-up 季节混合、top-down 趋势混合及残差处理，形成多尺度编码表示；7）future_multi_mixing 为每个尺度执行线性时间预测，非 channel-independent 路径同时将保存的输入趋势投影到预测长度并加回预测；8）各尺度预测沿最后一维堆叠后求和；9）使用尺度 0 的归一化统计量执行 denorm，得到 [B,pred_len,c_out]。跨槽位残差接线包括：非 channel-independent 的原始输入趋势从 preprocessing 保存并在 postprocessing 恢复；channel-independent 的编码表示通过 out_cross_layer 残差支路进入下一层；各尺度预测在最终融合前保持独立。imputation 分支先按 mask 计算均值和标准差并标准化，再执行多尺度 embedding 与 PastDecomposableMixing，最后投影并恢复均值和标准差。anomaly_detection 分支执行多尺度 embedding 与 PastDecomposableMixing，随后投影、重排并反归一化。classification 分支执行多尺度 embedding 与 PastDecomposableMixing，随后应用 GELU、dropout、时间掩码清零、展平和分类线性层。",
+  "summary": "TIMEMIXER 的实际核心是多尺度可分解混合：先构造并归一化不同时间分辨率的输入，再通过 token 卷积形成 d_model 表示；编码阶段将每个尺度拆成季节项和趋势项，分别做自底向上的季节传播与自顶向下的趋势传播，最后以多预测头融合各尺度结果。源码不存在显式 decoder，因此 decoder 槽位为 no_op；预测头、输入趋势残差恢复、尺度预测求和及反归一化均归入 postprocessing。季节分解可选用移动平均或 DFT 频率选择，DFT 实现实际保留的是高频季节成分。"
+}

@@ -1,0 +1,150 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "时间维移动平均分解：[B, L, enc_in] -> seasonal [B, L, enc_in] + trend [B, L, enc_in]",
+      "source_location": "MovingAvg.forward；SeriesDecomp.forward；DLinearBackbone.forward 中 self.decomposition(x) 的调用",
+      "input_spec": "projected_x: [B, L, enc_in]",
+      "output_spec": "seasonal: [B, L, enc_in]；trend: [B, L, enc_in]；seasonal = projected_x - trend",
+      "weight_source": [
+        "无训练权重",
+        "固定 AvgPool1d(kernel_size=kernel_size, stride=1)",
+        "边界值复制填充"
+      ],
+      "rationale": "该槽位统一承载源码中的序列分解预处理。默认奇数 kernel_size 下，移动平均保持时间长度不变；趋势由局部均值提取，季节分量通过残差接线 projected_x - trend 得到。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "逐时间点特征维投影：d_model -> enc_in；时间长度和批大小不变",
+      "source_location": "DLinearBackbone._build 中 self.input_proj = nn.Linear(self.d_model, self.enc_in)；DLinearBackbone.forward 中 x = self.input_proj(x)",
+      "input_spec": "x: [B, L, d_model]",
+      "output_spec": "projected_x: [B, L, enc_in]",
+      "weight_source": [
+        "nn.Linear(d_model, enc_in) 的可训练权重与偏置"
+      ],
+      "rationale": "DLinear 不构造 token 序列，但其接口适配层必须在分解前把 d_model 特征维映射为实际时间序列通道 enc_in，因此将其规划为 embedding_tokenization 槽位中的粗粒度输入投影组件。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "季节与趋势双分支时间维线性映射：seq_len -> pred_len；通道维为 enc_in",
+      "source_location": "DLinearBackbone._build 中 Linear_Seasonal 和 Linear_Trend；DLinearBackbone.forward 中季节、趋势转置及两分支线性计算",
+      "input_spec": "seasonal: [B, L, enc_in]；trend: [B, L, enc_in]",
+      "output_spec": "seasonal_output: [B, enc_in, pred_len]；trend_output: [B, enc_in, pred_len]",
+      "weight_source": [
+        "individual=False：共享 nn.Linear(seq_len, pred_len) 的可训练权重与偏置",
+        "individual=True：每个通道独立的 Linear_Seasonal[i] 与 Linear_Trend[i] 可训练权重和偏置"
+      ],
+      "rationale": "这是 DLinear 的主要预测计算骨干。两个分支并联处理季节残差和趋势分量，并沿时间维独立完成从 seq_len 到 pred_len 的线性映射；源码没有注意力、卷积或独立的 Transformer Encoder。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "no_op",
+      "source_location": "源码中不存在显式解码器；DLinearBackbone.forward 仅返回线性预测结果和 None",
+      "input_spec": "无显式 decoder 输入",
+      "output_spec": "无显式 decoder 输出",
+      "weight_source": [],
+      "rationale": "预测由季节与趋势线性分支直接生成，不存在自回归、迭代或条件解码过程。encoder 输出的相加与 reshape 属于 postprocessing，不能将其冒充显式 decoder。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "加性融合与布局恢复：[B, enc_in, pred_len] -> [B, pred_len, enc_in]",
+      "source_location": "DLinearBackbone.forward 中 output = seasonal_output + trend_output 以及 output = output.permute(0, 2, 1)",
+      "input_spec": "seasonal_output: [B, enc_in, pred_len]；trend_output: [B, enc_in, pred_len]",
+      "output_spec": "output: [B, pred_len, enc_in]",
+      "weight_source": [
+        "无训练权重",
+        "逐元素加法",
+        "张量维度置换"
+      ],
+      "rationale": "源码通过逐元素相加融合季节预测和趋势预测，随后恢复时间序列接口要求的 [B, pred_len, enc_in] 布局。源码没有反归一化、裁剪、平滑或额外输出后处理。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "逐时间点输入通道投影",
+      "disposition": "merge_into",
+      "target": "embedding_tokenization",
+      "reason": "该线性投影负责将接口特征维 d_model 映射到 DLinear 使用的实际通道数 enc_in，应作为输入 tokenization/接口适配组件保留。"
+    },
+    {
+      "name": "移动平均序列分解与去趋势残差",
+      "disposition": "merge_into",
+      "target": "preprocessing",
+      "reason": "移动平均、趋势提取和 seasonal = x - trend 共同构成一个单一的粗粒度预处理与分解组件。"
+    },
+    {
+      "name": "季节与趋势双分支时间线性投影",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "季节与趋势分支共同构成 DLinear 的主要预测计算骨干，无需拆成更多固定槽位组件。"
+    },
+    {
+      "name": "显式解码器",
+      "disposition": "reject_glue",
+      "target": "decoder",
+      "reason": "源码不存在显式 decoder；线性预测分支不能被视为解码器，因此 decoder 槽位明确规划为 no_op。"
+    },
+    {
+      "name": "季节趋势预测求和与输出布局恢复",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "分支求和和最终 permute 均属于输出融合与布局恢复，统一放入 postprocessing。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "embedding_tokenization",
+      "input_from": "模型输入 x",
+      "output_to": "preprocessing",
+      "note": "执行 input_proj，将 x 从 [B, L, d_model] 映射为 projected_x [B, L, enc_in]；attn_mask、tau、delta 不参与计算。"
+    },
+    {
+      "order": 2,
+      "component": "preprocessing",
+      "input_from": "embedding_tokenization 输出的 projected_x",
+      "output_to": "encoder",
+      "note": "沿时间维提取 trend，并将 seasonal 通过 residual 接线定义为 seasonal = projected_x - trend；seasonal 与 trend 作为并联输入进入后续双分支。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "preprocessing 输出的 seasonal 和 trend",
+      "output_to": "postprocessing",
+      "note": "先将两者从 [B, L, enc_in] 置换为 [B, enc_in, L]，再分别执行季节与趋势时间线性映射，得到两个 [B, enc_in, pred_len] 分支输出。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "无",
+      "output_to": "无",
+      "note": "显式解码槽位为 no_op；encoder 已直接产生完整 pred_len 预测，不进行自回归或迭代解码。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "encoder 输出的 seasonal_output 和 trend_output",
+      "output_to": "模型输出",
+      "note": "执行 output = seasonal_output + trend_output，再从 [B, enc_in, pred_len] 置换为 [B, pred_len, enc_in]，最终返回 (output, None)。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "显式 Decoder 实现",
+      "reason": "源码没有自回归、迭代或条件解码对象；将预测线性层或分支求和重新命名为 decoder 会造成结构误判，因此拒绝实现显式 decoder 并保留 no_op。"
+    },
+    {
+      "name": "注意力 Encoder 或注意力权重",
+      "reason": "源码未使用 Transformer、注意力层或注意力权重；attn_mask 参数仅为接口兼容且未使用，输出中的 None 也不是有效注意力结果。"
+    },
+    {
+      "name": "归一化、反归一化或频域预处理",
+      "reason": "源码在投影、移动平均分解、分支预测和输出融合阶段均未执行实例归一化、反归一化或频域变换，不能从现有实现中补造这些机制。"
+    },
+    {
+      "name": "额外的输出裁剪、平滑或趋势二次叠加",
+      "reason": "最终后处理仅包含 seasonal_output 与 trend_output 的逐元素加法及布局置换，不存在其他数值后处理。"
+    }
+  ],
+  "summary": "规划后的 DLinear 固定槽位数据流为：embedding_tokenization 执行 d_model 到 enc_in 的逐时间点输入投影；preprocessing 通过移动平均提取趋势并以 projected_x - trend 构造季节残差；encoder 以季节、趋势两个并联时间线性分支完成 seq_len 到 pred_len 的映射；decoder 明确为 no_op；postprocessing 对两个预测分支逐元素求和并恢复为 [B, pred_len, enc_in]。关键接线包括 seasonal = projected_x - trend、季节/趋势并联分支以及最终 seasonal_output + trend_output。"
+}

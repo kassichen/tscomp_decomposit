@@ -1,0 +1,86 @@
+{
+  "mechanisms": [
+    {
+      "name": "input_channel_projection",
+      "source_location": "PatchTSTBackbone._build, self.input_proj = nn.Linear(self.d_model, self.enc_in); PatchTSTBackbone.forward, x = self.input_proj(x)",
+      "description": "在 RevIN 和分块之前，将输入表示从模型维度 d_model 投影到时间序列通道维度 enc_in。该步骤不是独立的时间序列编码器，而是主网络计算前的通道维度对齐操作。",
+      "stage": "preprocessing",
+      "dimension": "d_model -> enc_in",
+      "input_spec": "x: (B, L, d_model)",
+      "output_spec": "x_proj: (B, L, enc_in)",
+      "confidence": 0.98
+    },
+    {
+      "name": "reversible_instance_normalization",
+      "source_location": "RevIN._get_statistics, RevIN._normalize, RevIN._denormalize; PatchTSTBackbone.forward 中的 revin_layer(x, mode='norm') 和 revin_layer(x, mode='denorm')",
+      "description": "按样本、通道沿时间维计算均值和标准差，对输入进行可逆实例归一化。默认 subtract_last=False，使用每个通道的时间均值和方差；归一化统计量在 forward 中保存，并在预测后用于反归一化。",
+      "stage": "preprocessing",
+      "dimension": "channel-wise temporal normalization",
+      "input_spec": "x: (B, L, enc_in)",
+      "output_spec": "x_norm: (B, L, enc_in); 内部统计量 mean/std 形状均为 (B, 1, enc_in)，在 denorm 阶段复用",
+      "confidence": 0.99
+    },
+    {
+      "name": "patch_embedding",
+      "source_location": "PatchEmbedding.forward; PatchTSTBackbone.forward 中的 x, patch_num = self.patch_embedding(x)",
+      "description": "将归一化后的时间序列沿时间维切分为重叠或不重叠的 patch。每个 patch 通过一个线性层从 patch_len 映射到 d_model，形成供 Transformer 处理的 token 表示。若启用 padding，则在分块前按 patch_len - stride 进行 replicate padding。",
+      "stage": "embedding_tokenization",
+      "dimension": "time-series patches -> d_model token embeddings",
+      "input_spec": "x: (B, enc_in, L)，其中 L 为输入序列长度",
+      "output_spec": "x_patches: (B, enc_in, patch_num, d_model)，patch_num = (padded_length - patch_len) // stride + 1",
+      "confidence": 0.99
+    },
+    {
+      "name": "learnable_positional_encoding",
+      "source_location": "PositionalEncoding.forward; PatchTSTBackbone.forward 中的 x = self.pos_encoding(x)",
+      "description": "为每个 patch token 添加可学习的位置编码，使 Transformer 能够区分 patch 在时间序列中的相对位置。位置编码在通道折叠为 batch 维度之后添加。",
+      "stage": "embedding_tokenization",
+      "dimension": "d_model",
+      "input_spec": "x: (B * enc_in, patch_num, d_model)",
+      "output_spec": "x_pos: (B * enc_in, patch_num, d_model)",
+      "confidence": 0.99
+    },
+    {
+      "name": "channel_independent_transformer_encoder",
+      "source_location": "EncoderLayer; PatchTSTBackbone.forward 中的 x = x.reshape(B * n_vars, patch_num, self.d_model)、位置编码、encoder_layers 循环",
+      "description": "将每个样本的每个变量独立组成一个长度为 patch_num 的 token 序列，并使用标准 Transformer encoder 进行建模。每个 EncoderLayer 包含多头自注意力、前馈网络、dropout、两个 LayerNorm，以及显式残差连接：自注意力残差和前馈网络残差。",
+      "stage": "encoder",
+      "dimension": "d_model -> d_model",
+      "input_spec": "x: (B * enc_in, patch_num, d_model)，可选 attn_mask 形状遵循 nn.MultiheadAttention 的布尔或浮点 mask 约定",
+      "output_spec": "x_encoded: (B * enc_in, patch_num, d_model)",
+      "confidence": 0.99
+    },
+    {
+      "name": "no_op",
+      "source_location": "PatchTSTBackbone.forward; 未实现独立的 decoder 或自回归解码过程",
+      "description": "源码不存在显式解码阶段。Transformer encoder 的输出直接送入 FlattenHead 进行一次性多步预测，因此 decoder 槽位为 no_op；不能将预测头臆造为解码器。",
+      "stage": "decoder",
+      "dimension": "none",
+      "input_spec": "not applicable",
+      "output_spec": "not applicable",
+      "confidence": 1.0
+    },
+    {
+      "name": "flatten_prediction_head",
+      "source_location": "FlattenHead; PatchTSTBackbone.forward 中的 head 动态创建和 x = self.head(x)",
+      "description": "对每个样本和变量，将全部 patch 的 Transformer 表示展平为 d_model * patch_num，并通过线性层一次映射到 pred_len 个未来时间步。默认 individual=False，因此所有变量共享同一个线性预测头；代码还支持为每个变量建立独立线性头。",
+      "stage": "postprocessing",
+      "dimension": "d_model * patch_num -> pred_len",
+      "input_spec": "x: (B, enc_in, patch_num, d_model)",
+      "output_spec": "x_pred: (B, enc_in, pred_len)",
+      "confidence": 0.99
+    },
+    {
+      "name": "inverse_reversible_instance_normalization",
+      "source_location": "PatchTSTBackbone.forward 中的 x = self.revin_layer(x, mode='denorm')",
+      "description": "使用 RevIN 在归一化阶段保存的均值和标准差，将预测结果恢复到原始数据尺度；若 affine=True，还会先撤销仿射变换。",
+      "stage": "postprocessing",
+      "dimension": "enc_in channel-wise inverse normalization",
+      "input_spec": "x: (B, pred_len, enc_in)，mean/std: (B, 1, enc_in)",
+      "output_spec": "x_denorm: (B, pred_len, enc_in)",
+      "confidence": 0.99
+    }
+  ],
+  "forward_walkthrough": "1. 输入 x 的形状为 (B, L, d_model)。首先通过 input_proj 将其变为 (B, L, enc_in)，完成模型维度到时间序列通道维度的对齐。2. 若 revin=True，则沿时间维对每个样本和通道计算均值与标准差并执行归一化，得到 (B, L, enc_in)，同时保存用于后续反归一化的统计量。3. 通过 permute 将张量变为 (B, enc_in, L)，再由 PatchEmbedding 按 patch_len 和 stride 切分并线性投影，得到 (B, enc_in, patch_num, d_model)。4. 将 batch 和变量维合并为 (B * enc_in, patch_num, d_model)，为各通道建立独立的 patch-token 序列，并添加可学习位置编码。5. 依次通过 EncoderLayer。每个层先执行多头自注意力，再执行 dropout、LayerNorm 和自注意力残差；随后执行前馈网络、dropout、LayerNorm 和前馈残差。输出保持为 (B * enc_in, patch_num, d_model)。6. 将编码结果恢复为 (B, enc_in, patch_num, d_model)。源码没有独立 decoder，直接使用 FlattenHead 将每个变量的全部 patch 表示展平并映射为 (B, enc_in, pred_len)。默认 individual=False 使用共享线性头；若 individual=True，则使用每个变量各自的线性头。7. 通过 permute 将预测变为 (B, pred_len, enc_in)，最后使用保存的 RevIN 统计量执行 denorm，得到最终输出 (B, pred_len, enc_in)。整体上，跨槽位的主接线是 input projection -> RevIN norm -> patching/position encoding -> channel-independent Transformer encoder -> flatten prediction head -> output permutation -> RevIN denorm；ResIN 的归一化与反归一化构成前后端接线，EncoderLayer 内部保留两条残差连接。",
+  "summary": "该 PATCHTST 实现包含五个固定槽位对应的实际机制：preprocessing 由通道投影和 RevIN 实例归一化组成；embedding_tokenization 由 patch 线性嵌入和可学习位置编码组成；encoder 是通道独立的 Transformer encoder；decoder 不存在，为 no_op；postprocessing 包含 FlattenHead 预测、输出维度重排和 RevIN 反归一化。预测头直接对编码后的 patch 表示进行多步线性映射，而不是一个显式解码器。另需注意，源码的动态 head 创建条件 self.head.linear.in_features 只适用于 individual=False；配置 individual=True 时，该条件访问不存在于 FlattenHead.linears 路径中的 self.head.linear，可能触发 AttributeError。"
+}

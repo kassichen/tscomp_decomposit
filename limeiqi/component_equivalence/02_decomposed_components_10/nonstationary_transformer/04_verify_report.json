@@ -1,0 +1,368 @@
+{
+  "model_key": "nonstationary_transformer",
+  "model": "NONSTATIONARY_TRANSFORMER",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\nonstationary_transformer_20261218_173117",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 82,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 82,
+    "mapped_component_tensors": 82,
+    "unmapped_component_tensors": 0
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "批次维、时间维、变量维",
+      "files": [
+        "components/preprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 12,
+        "mapped_params": 12,
+        "declared_entries": 12,
+        "declared_missing": [
+          "preprocessing.tau_learner.series_conv.weight<-tau_learner.series_conv.weight",
+          "preprocessing.tau_learner.backbone.0.weight<-tau_learner.backbone.0.weight",
+          "preprocessing.tau_learner.backbone.0.bias<-tau_learner.backbone.0.bias",
+          "preprocessing.tau_learner.backbone.2.weight<-tau_learner.backbone.2.weight",
+          "preprocessing.tau_learner.backbone.2.bias<-tau_learner.backbone.2.bias",
+          "preprocessing.tau_learner.backbone.4.weight<-tau_learner.backbone.4.weight",
+          "preprocessing.delta_learner.series_conv.weight<-delta_learner.series_conv.weight",
+          "preprocessing.delta_learner.backbone.0.weight<-delta_learner.backbone.0.weight",
+          "preprocessing.delta_learner.backbone.0.bias<-delta_learner.backbone.0.bias",
+          "preprocessing.delta_learner.backbone.2.weight<-delta_learner.backbone.2.weight",
+          "preprocessing.delta_learner.backbone.2.bias<-delta_learner.backbone.2.bias",
+          "preprocessing.delta_learner.backbone.4.weight<-delta_learner.backbone.4.weight"
+        ],
+        "fallback_used": [
+          "tau_learner.series_conv.weight==tau_learner.series_conv.weight",
+          "tau_learner.backbone.0.weight==tau_learner.backbone.0.weight",
+          "tau_learner.backbone.0.bias==tau_learner.backbone.0.bias",
+          "tau_learner.backbone.2.weight==tau_learner.backbone.2.weight",
+          "tau_learner.backbone.2.bias==tau_learner.backbone.2.bias",
+          "tau_learner.backbone.4.weight==tau_learner.backbone.4.weight",
+          "delta_learner.series_conv.weight==delta_learner.series_conv.weight",
+          "delta_learner.backbone.0.weight==delta_learner.backbone.0.weight",
+          "delta_learner.backbone.0.bias==delta_learner.backbone.0.bias",
+          "delta_learner.backbone.2.weight==delta_learner.backbone.2.weight",
+          "delta_learner.backbone.2.bias==delta_learner.backbone.2.bias",
+          "delta_learner.backbone.4.weight==delta_learner.backbone.4.weight"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "变量维、时间维、时间特征维、模型维",
+      "files": [
+        "components/embedding_tokenization.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 6,
+        "mapped_params": 6,
+        "declared_entries": 12,
+        "declared_missing": [
+          "embedding_tokenization.enc_embedding.value_embedding.tokenConv.weight<-enc_embedding.value_embedding.tokenConv.weight",
+          "embedding_tokenization.enc_embedding.temporal_embedding.hour_embed.weight<-enc_embedding.temporal_embedding.hour_embed.weight",
+          "embedding_tokenization.enc_embedding.temporal_embedding.weekday_embed.weight<-enc_embedding.temporal_embedding.weekday_embed.weight",
+          "embedding_tokenization.enc_embedding.temporal_embedding.day_embed.weight<-enc_embedding.temporal_embedding.day_embed.weight",
+          "embedding_tokenization.enc_embedding.temporal_embedding.month_embed.weight<-enc_embedding.temporal_embedding.month_embed.weight",
+          "embedding_tokenization.enc_embedding.temporal_embedding.embed.weight<-enc_embedding.temporal_embedding.embed.weight",
+          "embedding_tokenization.dec_embedding.value_embedding.tokenConv.weight<-dec_embedding.value_embedding.tokenConv.weight",
+          "embedding_tokenization.dec_embedding.temporal_embedding.hour_embed.weight<-dec_embedding.temporal_embedding.hour_embed.weight",
+          "embedding_tokenization.dec_embedding.temporal_embedding.weekday_embed.weight<-dec_embedding.temporal_embedding.weekday_embed.weight",
+          "embedding_tokenization.dec_embedding.temporal_embedding.day_embed.weight<-dec_embedding.temporal_embedding.day_embed.weight",
+          "embedding_tokenization.dec_embedding.temporal_embedding.month_embed.weight<-dec_embedding.temporal_embedding.month_embed.weight",
+          "embedding_tokenization.dec_embedding.temporal_embedding.embed.weight<-dec_embedding.temporal_embedding.embed.weight"
+        ],
+        "fallback_used": [
+          "enc_embedding.value_embedding.tokenConv.weight==enc_embedding.value_embedding.tokenConv.weight",
+          "enc_embedding.position_embedding.pe==enc_embedding.position_embedding.pe",
+          "enc_embedding.temporal_embedding.embed.weight==enc_embedding.temporal_embedding.embed.weight",
+          "dec_embedding.value_embedding.tokenConv.weight==dec_embedding.value_embedding.tokenConv.weight",
+          "dec_embedding.position_embedding.pe==dec_embedding.position_embedding.pe",
+          "dec_embedding.temporal_embedding.embed.weight==dec_embedding.temporal_embedding.embed.weight"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "EncoderComponent",
+      "dimension": "批次维、序列维、多头维、模型维",
+      "files": [
+        "components/encoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 34,
+        "mapped_params": 34,
+        "declared_entries": 18,
+        "declared_missing": [
+          "encoder.encoder.attn_layers.0.attention.query_projection.weight<-encoder.attn_layers.0.attention.query_projection.weight",
+          "encoder.encoder.attn_layers.0.attention.query_projection.bias<-encoder.attn_layers.0.attention.query_projection.bias",
+          "encoder.encoder.attn_layers.0.attention.key_projection.weight<-encoder.attn_layers.0.attention.key_projection.weight",
+          "encoder.encoder.attn_layers.0.attention.key_projection.bias<-encoder.attn_layers.0.attention.key_projection.bias",
+          "encoder.encoder.attn_layers.0.attention.value_projection.weight<-encoder.attn_layers.0.attention.value_projection.weight",
+          "encoder.encoder.attn_layers.0.attention.value_projection.bias<-encoder.attn_layers.0.attention.value_projection.bias",
+          "encoder.encoder.attn_layers.0.attention.out_projection.weight<-encoder.attn_layers.0.attention.out_projection.weight",
+          "encoder.encoder.attn_layers.0.attention.out_projection.bias<-encoder.attn_layers.0.attention.out_projection.bias",
+          "encoder.encoder.attn_layers.0.conv1.weight<-encoder.attn_layers.0.conv1.weight",
+          "encoder.encoder.attn_layers.0.conv1.bias<-encoder.attn_layers.0.conv1.bias",
+          "encoder.encoder.attn_layers.0.conv2.weight<-encoder.attn_layers.0.conv2.weight",
+          "encoder.encoder.attn_layers.0.conv2.bias<-encoder.attn_layers.0.conv2.bias",
+          "encoder.encoder.attn_layers.0.norm1.weight<-encoder.attn_layers.0.norm1.weight",
+          "encoder.encoder.attn_layers.0.norm1.bias<-encoder.attn_layers.0.norm1.bias",
+          "encoder.encoder.attn_layers.0.norm2.weight<-encoder.attn_layers.0.norm2.weight",
+          "encoder.encoder.attn_layers.0.norm2.bias<-encoder.attn_layers.0.norm2.bias",
+          "encoder.encoder.norm.weight<-encoder.norm.weight",
+          "encoder.encoder.norm.bias<-encoder.norm.bias"
+        ],
+        "fallback_used": [
+          "encoder.attn_layers.0.attention.query_projection.weight==encoder.attn_layers.0.attention.query_projection.weight",
+          "encoder.attn_layers.0.attention.query_projection.bias==encoder.attn_layers.0.attention.query_projection.bias",
+          "encoder.attn_layers.0.attention.key_projection.weight==encoder.attn_layers.0.attention.key_projection.weight",
+          "encoder.attn_layers.0.attention.key_projection.bias==encoder.attn_layers.0.attention.key_projection.bias",
+          "encoder.attn_layers.0.attention.value_projection.weight==encoder.attn_layers.0.attention.value_projection.weight",
+          "encoder.attn_layers.0.attention.value_projection.bias==encoder.attn_layers.0.attention.value_projection.bias",
+          "encoder.attn_layers.0.attention.out_projection.weight==encoder.attn_layers.0.attention.out_projection.weight",
+          "encoder.attn_layers.0.attention.out_projection.bias==encoder.attn_layers.0.attention.out_projection.bias",
+          "encoder.attn_layers.0.conv1.weight==encoder.attn_layers.0.conv1.weight",
+          "encoder.attn_layers.0.conv1.bias==encoder.attn_layers.0.conv1.bias",
+          "encoder.attn_layers.0.conv2.weight==encoder.attn_layers.0.conv2.weight",
+          "encoder.attn_layers.0.conv2.bias==encoder.attn_layers.0.conv2.bias",
+          "encoder.attn_layers.0.norm1.weight==encoder.attn_layers.0.norm1.weight",
+          "encoder.attn_layers.0.norm1.bias==encoder.attn_layers.0.norm1.bias",
+          "encoder.attn_layers.0.norm2.weight==encoder.attn_layers.0.norm2.weight",
+          "encoder.attn_layers.0.norm2.bias==encoder.attn_layers.0.norm2.bias",
+          "encoder.attn_layers.1.attention.query_projection.weight==encoder.attn_layers.1.attention.query_projection.weight",
+          "encoder.attn_layers.1.attention.query_projection.bias==encoder.attn_layers.1.attention.query_projection.bias",
+          "encoder.attn_layers.1.attention.key_projection.weight==encoder.attn_layers.1.attention.key_projection.weight",
+          "encoder.attn_layers.1.attention.key_projection.bias==encoder.attn_layers.1.attention.key_projection.bias",
+          "encoder.attn_layers.1.attention.value_projection.weight==encoder.attn_layers.1.attention.value_projection.weight",
+          "encoder.attn_layers.1.attention.value_projection.bias==encoder.attn_layers.1.attention.value_projection.bias",
+          "encoder.attn_layers.1.attention.out_projection.weight==encoder.attn_layers.1.attention.out_projection.weight",
+          "encoder.attn_layers.1.attention.out_projection.bias==encoder.attn_layers.1.attention.out_projection.bias",
+          "encoder.attn_layers.1.conv1.weight==encoder.attn_layers.1.conv1.weight",
+          "encoder.attn_layers.1.conv1.bias==encoder.attn_layers.1.conv1.bias",
+          "encoder.attn_layers.1.conv2.weight==encoder.attn_layers.1.conv2.weight",
+          "encoder.attn_layers.1.conv2.bias==encoder.attn_layers.1.conv2.bias",
+          "encoder.attn_layers.1.norm1.weight==encoder.attn_layers.1.norm1.weight",
+          "encoder.attn_layers.1.norm1.bias==encoder.attn_layers.1.norm1.bias",
+          "encoder.attn_layers.1.norm2.weight==encoder.attn_layers.1.norm2.weight",
+          "encoder.attn_layers.1.norm2.bias==encoder.attn_layers.1.norm2.bias",
+          "encoder.norm.weight==encoder.norm.weight",
+          "encoder.norm.bias==encoder.norm.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "DecoderComponent",
+      "dimension": "批次维、解码查询长度维、编码序列维、多头维、模型维",
+      "files": [
+        "components/decoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 30,
+        "mapped_params": 30,
+        "declared_entries": 30,
+        "declared_missing": [
+          "decoder.decoder.layers.0.self_attention.query_projection.weight<-decoder.layers.0.self_attention.query_projection.weight",
+          "decoder.decoder.layers.0.self_attention.query_projection.bias<-decoder.layers.0.self_attention.query_projection.bias",
+          "decoder.decoder.layers.0.self_attention.key_projection.weight<-decoder.layers.0.self_attention.key_projection.weight",
+          "decoder.decoder.layers.0.self_attention.key_projection.bias<-decoder.layers.0.self_attention.key_projection.bias",
+          "decoder.decoder.layers.0.self_attention.value_projection.weight<-decoder.layers.0.self_attention.value_projection.weight",
+          "decoder.decoder.layers.0.self_attention.value_projection.bias<-decoder.layers.0.self_attention.value_projection.bias",
+          "decoder.decoder.layers.0.self_attention.out_projection.weight<-decoder.layers.0.self_attention.out_projection.weight",
+          "decoder.decoder.layers.0.self_attention.out_projection.bias<-decoder.layers.0.self_attention.out_projection.bias",
+          "decoder.decoder.layers.0.cross_attention.query_projection.weight<-decoder.layers.0.cross_attention.query_projection.weight",
+          "decoder.decoder.layers.0.cross_attention.query_projection.bias<-decoder.layers.0.cross_attention.query_projection.bias",
+          "decoder.decoder.layers.0.cross_attention.key_projection.weight<-decoder.layers.0.cross_attention.key_projection.weight",
+          "decoder.decoder.layers.0.cross_attention.key_projection.bias<-decoder.layers.0.cross_attention.key_projection.bias",
+          "decoder.decoder.layers.0.cross_attention.value_projection.weight<-decoder.layers.0.cross_attention.value_projection.weight",
+          "decoder.decoder.layers.0.cross_attention.value_projection.bias<-decoder.layers.0.cross_attention.value_projection.bias",
+          "decoder.decoder.layers.0.cross_attention.out_projection.weight<-decoder.layers.0.cross_attention.out_projection.weight",
+          "decoder.decoder.layers.0.cross_attention.out_projection.bias<-decoder.layers.0.cross_attention.out_projection.bias",
+          "decoder.decoder.layers.0.conv1.weight<-decoder.layers.0.conv1.weight",
+          "decoder.decoder.layers.0.conv1.bias<-decoder.layers.0.conv1.bias",
+          "decoder.decoder.layers.0.conv2.weight<-decoder.layers.0.conv2.weight",
+          "decoder.decoder.layers.0.conv2.bias<-decoder.layers.0.conv2.bias",
+          "decoder.decoder.layers.0.norm1.weight<-decoder.layers.0.norm1.weight",
+          "decoder.decoder.layers.0.norm1.bias<-decoder.layers.0.norm1.bias",
+          "decoder.decoder.layers.0.norm2.weight<-decoder.layers.0.norm2.weight",
+          "decoder.decoder.layers.0.norm2.bias<-decoder.layers.0.norm2.bias",
+          "decoder.decoder.layers.0.norm3.weight<-decoder.layers.0.norm3.weight",
+          "decoder.decoder.layers.0.norm3.bias<-decoder.layers.0.norm3.bias",
+          "decoder.decoder.norm.weight<-decoder.norm.weight",
+          "decoder.decoder.norm.bias<-decoder.norm.bias",
+          "decoder.decoder.projection.weight<-decoder.projection.weight",
+          "decoder.decoder.projection.bias<-decoder.projection.bias"
+        ],
+        "fallback_used": [
+          "decoder.layers.0.self_attention.query_projection.weight==decoder.layers.0.self_attention.query_projection.weight",
+          "decoder.layers.0.self_attention.query_projection.bias==decoder.layers.0.self_attention.query_projection.bias",
+          "decoder.layers.0.self_attention.key_projection.weight==decoder.layers.0.self_attention.key_projection.weight",
+          "decoder.layers.0.self_attention.key_projection.bias==decoder.layers.0.self_attention.key_projection.bias",
+          "decoder.layers.0.self_attention.value_projection.weight==decoder.layers.0.self_attention.value_projection.weight",
+          "decoder.layers.0.self_attention.value_projection.bias==decoder.layers.0.self_attention.value_projection.bias",
+          "decoder.layers.0.self_attention.out_projection.weight==decoder.layers.0.self_attention.out_projection.weight",
+          "decoder.layers.0.self_attention.out_projection.bias==decoder.layers.0.self_attention.out_projection.bias",
+          "decoder.layers.0.cross_attention.query_projection.weight==decoder.layers.0.cross_attention.query_projection.weight",
+          "decoder.layers.0.cross_attention.query_projection.bias==decoder.layers.0.cross_attention.query_projection.bias",
+          "decoder.layers.0.cross_attention.key_projection.weight==decoder.layers.0.cross_attention.key_projection.weight",
+          "decoder.layers.0.cross_attention.key_projection.bias==decoder.layers.0.cross_attention.key_projection.bias",
+          "decoder.layers.0.cross_attention.value_projection.weight==decoder.layers.0.cross_attention.value_projection.weight",
+          "decoder.layers.0.cross_attention.value_projection.bias==decoder.layers.0.cross_attention.value_projection.bias",
+          "decoder.layers.0.cross_attention.out_projection.weight==decoder.layers.0.cross_attention.out_projection.weight",
+          "decoder.layers.0.cross_attention.out_projection.bias==decoder.layers.0.cross_attention.out_projection.bias",
+          "decoder.layers.0.conv1.weight==decoder.layers.0.conv1.weight",
+          "decoder.layers.0.conv1.bias==decoder.layers.0.conv1.bias",
+          "decoder.layers.0.conv2.weight==decoder.layers.0.conv2.weight",
+          "decoder.layers.0.conv2.bias==decoder.layers.0.conv2.bias",
+          "decoder.layers.0.norm1.weight==decoder.layers.0.norm1.weight",
+          "decoder.layers.0.norm1.bias==decoder.layers.0.norm1.bias",
+          "decoder.layers.0.norm2.weight==decoder.layers.0.norm2.weight",
+          "decoder.layers.0.norm2.bias==decoder.layers.0.norm2.bias",
+          "decoder.layers.0.norm3.weight==decoder.layers.0.norm3.weight",
+          "decoder.layers.0.norm3.bias==decoder.layers.0.norm3.bias",
+          "decoder.norm.weight==decoder.norm.weight",
+          "decoder.norm.bias==decoder.norm.bias",
+          "decoder.projection.weight==decoder.projection.weight",
+          "decoder.projection.bias==decoder.projection.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "输出时间维、输出变量维或类别维",
+      "files": [
+        "components/postprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 2,
+        "declared_missing": [
+          "postprocessing.projection.weight<-projection.weight",
+          "postprocessing.projection.bias<-projection.bias"
+        ],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,S,E], x_dec [B,L_dec,E] or None, mask [B,S] or None, task_name",
+      "output": "encoder_input [B,S,E], mean_enc [B,1,E], std_enc [B,1,E], tau [B,1], delta [B,S], x_dec_new or None",
+      "adapter_note": "Select the imputation branch when mask is provided and task_name is imputation; otherwise select the task-specific mean/std branch. Classification deliberately leaves encoder_input unnormalized."
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "encoder_input [B,S,E], optional x_mark_enc [B,S,M_mark], optional x_dec_new [B,label_len+pred_len,E], optional x_mark_dec",
+      "output": "enc_tokens [B,S,d_model], dec_tokens [B,label_len+pred_len,d_model] or None",
+      "adapter_note": "Forecast tasks require x_dec_new. The encoder and decoder embeddings are parallel branches whose outputs are concatenated conceptually only through the component dictionary; no tensor concatenation is performed."
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "enc_tokens [B,S,d_model], tau [B,1], delta [B,S], attn_mask=None",
+      "output": "enc_out [B,S,d_model], attns list",
+      "adapter_note": "Apply the same tau and delta to every encoder layer. Encoder output is the cross-attention memory for forecast tasks and the direct hidden representation for the other tasks."
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "Forecast only: dec_tokens [B,label_len+pred_len,d_model], enc_out [B,S,d_model], tau [B,1], delta [B,S], x_mask=None, cross_mask=None",
+      "output": "Forecast only: dec_out [B,label_len+pred_len,c_out]",
+      "adapter_note": "This component is enabled only for long_term_forecast and short_term_forecast. For all other task names it is not called in the actual forward; if invoked directly, it performs a parameter-free identity operation."
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "Forecast: dec_out, mean_enc, std_enc; imputation/anomaly_detection: enc_out, mean_enc, std_enc; classification: enc_out, x_mark_enc",
+      "output": "Task-specific final tensor",
+      "adapter_note": "Forecast denormalizes and slices the final pred_len positions. Imputation and anomaly detection denormalize their projected encoder outputs. Classification applies nonlinear activation, dropout, mark masking, flatten and class projection."
+    },
+    {
+      "order": 6,
+      "component": "preprocessing -> embedding_tokenization",
+      "input": "task_name='long_term_forecast' or task_name='short_term_forecast'",
+      "output": "normalized history/zero future input, embedding tokens, tau and delta",
+      "adapter_note": "The forecast branch is the only branch that creates x_dec_new and a decoder embedding."
+    },
+    {
+      "order": 7,
+      "component": "embedding_tokenization -> encoder",
+      "input": "enc_tokens and tau/delta",
+      "output": "enc_out",
+      "adapter_note": "The encoder consumes only the encoder token stream; decoder tokens are routed separately."
+    },
+    {
+      "order": 8,
+      "component": "embedding_tokenization -> decoder -> postprocessing",
+      "input": "dec_tokens, enc_out, tau, delta and normalization statistics",
+      "output": "forecast result",
+      "adapter_note": "The decoder receives the encoder output as cross-attention key/value. The decoder projection is already applied before postprocessing."
+    },
+    {
+      "order": 9,
+      "component": "encoder -> postprocessing",
+      "input": "enc_out, mean_enc, std_enc for imputation or anomaly_detection; enc_out and x_mark_enc for classification",
+      "output": "imputation, anomaly_detection or classification result",
+      "adapter_note": "The decoder slot is skipped entirely for these branches. Classification does not apply denormalization."
+    },
+    {
+      "order": 10,
+      "component": "full forward dispatcher",
+      "input": "x_enc, x_mark_enc, x_dec, x_mark_dec, mask and task_name",
+      "output": "The output shape defined by the selected task",
+      "adapter_note": "The dispatcher must select preprocessing, embedding, optional decoder and postprocessing according to task_name, and must not send a decoder input into postprocessing for non-forecast tasks."
+    }
+  ],
+  "notes": "The component files rely on the repository's existing layers.Embed, layers.Transformer_EncDec and layers.SelfAttention_Family implementations for exact DataEmbedding, Encoder/Decoder, AttentionLayer and DSAttention semantics. The five slots are coarse-grained and are not decomposed into additional leaf components. The decoder is a true conditional component: it is parameter-free and identity-like for non-forecast tasks and is not used in their actual forward path. Forecast postprocessing assumes set_forecast_length(pred_len) is called during assembly. State-dict mappings use the original model key names as source names; repeated encoder or decoder layers follow the same indexed naming pattern. Fixed positional buffers and non-trainable fixed temporal embeddings are intentionally not represented as trainable weights."
+}

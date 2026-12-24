@@ -1,0 +1,217 @@
+{
+  "files": [
+    {
+      "path": "components/preprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass PreprocessingComponent(nn.Module):\n    \"\"\"Per-variate instance normalization used by the non-classification paths.\"\"\"\n\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, x_enc):\n        if x_enc.ndim != 3:\n            raise ValueError(f\"x_enc must have shape [B, L, N], got {tuple(x_enc.shape)}\")\n\n        means = x_enc.mean(dim=1, keepdim=True).detach()\n        normalized = x_enc - means\n        stdev = torch.sqrt(\n            torch.var(normalized, dim=1, keepdim=True, unbiased=False) + 1e-5\n        )\n        normalized = normalized / stdev\n        return {\n            \"x_enc\": normalized,\n            \"means\": means,\n            \"stdev\": stdev,\n        }\n"
+    },
+    {
+      "path": "components/embedding_tokenization.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass EmbeddingTokenizationComponent(nn.Module):\n    \"\"\"Inverted embedding: each variate's complete time series is one token.\"\"\"\n\n    def __init__(self, configs):\n        super().__init__()\n        self.seq_len = configs.seq_len\n        self.d_model = configs.d_model\n        self.dropout_prob = configs.dropout\n\n        # The original DataEmbedding_inverted is constructed with c_in=seq_len.\n        # When x_mark is supplied, values and marks are concatenated along the\n        # variate/token channel dimension before this projection.\n        self.value_embedding = nn.Linear(configs.seq_len, configs.d_model)\n        self.dropout = nn.Dropout(p=configs.dropout)\n\n    def forward(self, x_enc, x_mark_enc=None):\n        if x_enc.ndim != 3:\n            raise ValueError(f\"x_enc must have shape [B, L, N], got {tuple(x_enc.shape)}\")\n\n        x = x_enc.permute(0, 2, 1)\n\n        if x_mark_enc is not None:\n            if x_mark_enc.ndim != 3:\n                raise ValueError(\n                    \"x_mark_enc must have shape [B, L, M] before inversion, \"\n                    f\"got {tuple(x_mark_enc.shape)}\"\n                )\n            x_mark = x_mark_enc.permute(0, 2, 1)\n            if x_mark.shape[-1] != self.seq_len:\n                raise ValueError(\n                    \"x_mark_enc time length must equal seq_len, \"\n                    f\"got {x_mark.shape[-1]} and expected {self.seq_len}\"\n                )\n            x = torch.cat([x, x_mark], dim=1)\n\n        if x.shape[-1] != self.value_embedding.in_features:\n            raise ValueError(\n                \"Inverted embedding width mismatch: concatenated variate/mark \"\n                f\"channels produce {x.shape[-1]}, but the original projection \"\n                f\"expects {self.value_embedding.in_features}. With N variates \"\n                \"and M mark channels, the source implementation requires N + M = seq_len.\"\n            )\n\n        x = self.value_embedding(x)\n        return self.dropout(x)\n"
+    },
+    {
+      "path": "components/encoder.py",
+      "content": "import math\nimport torch\nimport torch.nn as nn\n\n\nclass FullAttentionComponent(nn.Module):\n    def __init__(self, scale=None, attention_dropout=0.1):\n        super().__init__()\n        self.scale = scale\n        self.dropout = nn.Dropout(attention_dropout)\n\n    def forward(self, queries, keys, values):\n        batch, length, heads, head_dim = queries.shape\n        key_length = keys.shape[1]\n\n        scale = self.scale if self.scale is not None else 1.0 / math.sqrt(head_dim)\n        scores = torch.einsum(\"blhe,bshe->bhls\", queries, keys)\n        attention = self.dropout(torch.softmax(scale * scores, dim=-1))\n        values_out = torch.einsum(\"bhls,bshd->blhd\", attention, values)\n        return values_out.contiguous()\n\n\nclass AttentionLayerComponent(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.n_heads = configs.n_heads\n        self.d_keys = configs.d_model // configs.n_heads\n        self.d_values = configs.d_model // configs.n_heads\n\n        self.query_projection = nn.Linear(\n            configs.d_model, self.d_keys * configs.n_heads\n        )\n        self.key_projection = nn.Linear(\n            configs.d_model, self.d_keys * configs.n_heads\n        )\n        self.value_projection = nn.Linear(\n            configs.d_model, self.d_values * configs.n_heads\n        )\n        self.out_projection = nn.Linear(\n            self.d_values * configs.n_heads, configs.d_model\n        )\n        self.inner_attention = FullAttentionComponent(\n            attention_dropout=configs.dropout\n        )\n\n    def forward(self, queries, keys, values):\n        batch, length, _ = queries.shape\n        key_length = keys.shape[1]\n        heads = self.n_heads\n\n        queries = self.query_projection(queries).view(batch, length, heads, -1)\n        keys = self.key_projection(keys).view(batch, key_length, heads, -1)\n        values = self.value_projection(values).view(batch, key_length, heads, -1)\n\n        output = self.inner_attention(queries, keys, values)\n        output = output.view(batch, length, -1)\n        return self.out_projection(output)\n\n\nclass EncoderLayerComponent(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        d_ff = configs.d_ff or 4 * configs.d_model\n        self.attention = AttentionLayerComponent(configs)\n        self.conv1 = nn.Conv1d(\n            in_channels=configs.d_model,\n            out_channels=d_ff,\n            kernel_size=1,\n        )\n        self.conv2 = nn.Conv1d(\n            in_channels=d_ff,\n            out_channels=configs.d_model,\n            kernel_size=1,\n        )\n        self.norm1 = nn.LayerNorm(configs.d_model)\n        self.norm2 = nn.LayerNorm(configs.d_model)\n        self.dropout = nn.Dropout(configs.dropout)\n        self.activation = (\n            nn.functional.relu\n            if configs.activation == \"relu\"\n            else nn.functional.gelu\n        )\n\n    def forward(self, x):\n        attention_out = self.attention(x, x, x)\n        x = x + self.dropout(attention_out)\n\n        y = x = self.norm1(x)\n        y = self.dropout(self.activation(self.conv1(y.transpose(-1, 1))))\n        y = self.dropout(self.conv2(y).transpose(-1, 1))\n        return self.norm2(x + y)\n\n\nclass EncoderComponent(nn.Module):\n    \"\"\"Non-causal self-attention over variable tokens.\"\"\"\n\n    def __init__(self, configs):\n        super().__init__()\n        self.layers = nn.ModuleList(\n            [EncoderLayerComponent(configs) for _ in range(configs.e_layers)]\n        )\n        self.norm = nn.LayerNorm(configs.d_model)\n\n    def forward(self, x):\n        if x.ndim != 3:\n            raise ValueError(\n                f\"encoder input must have shape [B, N, d_model], got {tuple(x.shape)}\"\n            )\n\n        for layer in self.layers:\n            x = layer(x)\n        return self.norm(x)\n"
+    },
+    {
+      "path": "components/decoder.py",
+      "content": "import torch.nn as nn\n\n\nclass DecoderNoOpComponent(nn.Module):\n    \"\"\"Identity-only placeholder for the decoder slot.\n\n    iTransformer has no explicit Decoder, DecoderLayer, or cross-attention in\n    its forward path. The method is an exact tensor pass-through, but normal\n    assembly bypasses it rather than inserting an unnecessary operation.\n    \"\"\"\n\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, x, *args, **kwargs):\n        return x\n"
+    },
+    {
+      "path": "components/postprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass PostprocessingComponent(nn.Module):\n    \"\"\"Task-specific projection, denormalization, and output rearrangement.\"\"\"\n\n    FORECAST_TASKS = {\"long_term_forecast\", \"short_term_forecast\"}\n\n    def __init__(self, configs):\n        super().__init__()\n        self.task_name = configs.task_name\n        self.seq_len = configs.seq_len\n        self.pred_len = configs.pred_len\n        self.enc_in = configs.enc_in\n\n        if self.task_name in self.FORECAST_TASKS:\n            self.projection = nn.Linear(\n                configs.d_model, configs.pred_len, bias=True\n            )\n        elif self.task_name == \"imputation\":\n            self.projection = nn.Linear(\n                configs.d_model, configs.seq_len, bias=True\n            )\n        elif self.task_name == \"anomaly_detection\":\n            self.projection = nn.Linear(\n                configs.d_model, configs.seq_len, bias=True\n            )\n        elif self.task_name == \"classification\":\n            self.act = F.gelu\n            self.dropout = nn.Dropout(configs.dropout)\n            self.projection = nn.Linear(\n                configs.d_model * configs.enc_in, configs.num_class\n            )\n        else:\n            raise ValueError(f\"Unsupported task_name: {self.task_name}\")\n\n    @staticmethod\n    def _denormalize(output, means, stdev):\n        if means is None or stdev is None:\n            raise ValueError(\n                \"means and stdev are required for forecast, imputation, \"\n                \"and anomaly detection outputs\"\n            )\n        if means.ndim != 3 or stdev.ndim != 3:\n            raise ValueError(\"means and stdev must have shape [B, 1, N]\")\n        if means.shape[1] != 1 or stdev.shape[1] != 1:\n            raise ValueError(\"means and stdev must have shape [B, 1, N]\")\n        if output.shape[2] != means.shape[2] or output.shape[2] != stdev.shape[2]:\n            raise ValueError(\n                \"The output variate dimension must match means/stdev: \"\n                f\"output={output.shape[2]}, means={means.shape[2]}, \"\n                f\"stdev={stdev.shape[2]}\"\n            )\n\n        temporal_length = output.shape[1]\n        scale = stdev[:, 0, :].unsqueeze(1).repeat(1, temporal_length, 1)\n        offset = means[:, 0, :].unsqueeze(1).repeat(1, temporal_length, 1)\n        return output * scale + offset\n\n    def forward(self, encoded, means=None, stdev=None):\n        if encoded.ndim != 3:\n            raise ValueError(\n                \"encoded must have shape [B, N, d_model], \"\n                f\"got {tuple(encoded.shape)}\"\n            )\n\n        if self.task_name == \"classification\":\n            output = self.act(encoded)\n            output = self.dropout(output)\n            output = output.reshape(output.shape[0], -1)\n            return self.projection(output)\n\n        projected = self.projection(encoded)\n        output = projected.permute(0, 2, 1)\n        variate_count = encoded.shape[1]\n        output = output[:, :, :variate_count]\n        output = self._denormalize(output, means, stdev)\n\n        if self.task_name in self.FORECAST_TASKS:\n            output = output[:, -self.pred_len:, :]\n        return output\n"
+    }
+  ],
+  "components": [
+    {
+      "name": "preprocessing",
+      "class_name": "PreprocessingComponent",
+      "dimension": "归一化沿时间维 L 独立作用于每个变量 N；主张量保持 [B, L, N]，并旁路导出 means/stdev [B, 1, N]",
+      "files": [
+        "components/preprocessing.py"
+      ],
+      "source_location": "iTransformer.py::Model.forecast、Model.imputation、Model.anomaly_detection",
+      "input_spec": "x_enc: Tensor [B, L, N]。仅 forecast、imputation、anomaly_detection 分支调用。",
+      "output_spec": "dict: x_enc: Tensor [B, L, N]，means: Tensor [B, 1, N]，stdev: Tensor [B, 1, N]。统计量沿计算图 detach。",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "分类分支必须绕过本组件，不能对分类输入进行归一化。",
+        "stdev 使用 var(unbiased=False) + 1e-5，随后以 x_enc / stdev 完成归一化；不能改用可训练统计层。",
+        "means/stdev 是到 postprocessing 的并联旁路，不能只返回归一化后的 x_enc。"
+      ],
+      "rationale": "忠实保留源码中 forecast、imputation、anomaly_detection 共用的逐变量实例归一化，并将反归一化所需统计量显式暴露。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "class_name": "EmbeddingTokenizationComponent",
+      "dimension": "输入时间维 [B, L, N] 被置换为 [B, N, L]；每个变量整条序列经线性投影形成一个 d_model token；输出 token 数为 N",
+      "files": [
+        "components/embedding_tokenization.py"
+      ],
+      "source_location": "Embed.py::DataEmbedding_inverted；iTransformer.py::Model.__init__",
+      "input_spec": "x_enc: Tensor [B, L, N]；x_mark_enc: 可选 Tensor [B, L, M]。置换后 values 与 marks 在变量/token 通道维拼接，即 [B, N+M, L]。源码投影的输入宽度固定为 seq_len，因此必须满足 N+M=seq_len。",
+      "output_spec": "Tensor [B, N, d_model]，随后施加 Dropout。",
+      "weight_mapping": {
+        "enc_embedding.value_embedding.weight": "embedding_tokenization.value_embedding.weight",
+        "enc_embedding.value_embedding.bias": "embedding_tokenization.value_embedding.bias"
+      },
+      "adapter_notes": [
+        "无 x_mark 时，x_enc 置换为 [B, N, L] 后直接经过 Linear(seq_len, d_model)。",
+        "有 x_mark 时严格保留源码的 torch.cat([x, x_mark.permute(0, 2, 1)], dim=1)，不能改成独立时间嵌入相加。",
+        "若框架统一传入 x_mark_enc=[B,L,N]，则拼接宽度为 2N；只有 2N=seq_len 时才与原始 Linear(seq_len,d_model) 直接兼容，否则原源码本身会发生通道宽度不匹配。本实现显式报错而不引入未训练投影改变语义。",
+        "anomaly_detection 和 classification 使用 x_mark=None。"
+      ],
+      "rationale": "保持 iTransformer 的核心变量级 token 化：时间轴被压入 token 特征维，而非把每个时间点作为 transformer token。"
+    },
+    {
+      "name": "encoder",
+      "class_name": "EncoderComponent",
+      "dimension": "变量 token 序列 [B, N, d_model]；多头非因果自注意力，缩放为 1/sqrt(d_model // n_heads)",
+      "files": [
+        "components/encoder.py"
+      ],
+      "source_location": "Transformer_EncDec.py::Encoder、EncoderLayer；SelfAttention_Family.py::FullAttention、AttentionLayer；iTransformer.py::Model.__init__",
+      "input_spec": "encoded: Tensor [B, N, d_model]；不接收或生成 attn_mask，采用非因果双向全注意力。",
+      "output_spec": "Tensor [B, N, d_model]，为全部 e_layers 堆叠后末端 LayerNorm 的结果。",
+      "weight_mapping": {
+        "encoder.attn_layers.{i}.attention.query_projection.weight": "encoder.layers.{i}.attention.query_projection.weight",
+        "encoder.attn_layers.{i}.attention.query_projection.bias": "encoder.layers.{i}.attention.query_projection.bias",
+        "encoder.attn_layers.{i}.attention.key_projection.weight": "encoder.layers.{i}.attention.key_projection.weight",
+        "encoder.attn_layers.{i}.attention.key_projection.bias": "encoder.layers.{i}.attention.key_projection.bias",
+        "encoder.attn_layers.{i}.attention.value_projection.weight": "encoder.layers.{i}.attention.value_projection.weight",
+        "encoder.attn_layers.{i}.attention.value_projection.bias": "encoder.layers.{i}.attention.value_projection.bias",
+        "encoder.attn_layers.{i}.attention.out_projection.weight": "encoder.layers.{i}.attention.out_projection.weight",
+        "encoder.attn_layers.{i}.attention.out_projection.bias": "encoder.layers.{i}.attention.out_projection.bias",
+        "encoder.attn_layers.{i}.conv1.weight": "encoder.layers.{i}.conv1.weight",
+        "encoder.attn_layers.{i}.conv1.bias": "encoder.layers.{i}.conv1.bias",
+        "encoder.attn_layers.{i}.conv2.weight": "encoder.layers.{i}.conv2.weight",
+        "encoder.attn_layers.{i}.conv2.bias": "encoder.layers.{i}.conv2.bias",
+        "encoder.attn_layers.{i}.norm1.weight": "encoder.layers.{i}.norm1.weight",
+        "encoder.attn_layers.{i}.norm1.bias": "encoder.layers.{i}.norm1.bias",
+        "encoder.attn_layers.{i}.norm2.weight": "encoder.layers.{i}.norm2.weight",
+        "encoder.attn_layers.{i}.norm2.bias": "encoder.layers.{i}.norm2.bias",
+        "encoder.norm.weight": "encoder.norm.weight",
+        "encoder.norm.bias": "encoder.norm.bias"
+      },
+      "adapter_notes": [
+        "每层残差顺序必须保持：注意力残差后 norm1，再以 1x1 Conv1d 实现逐 token 前馈，前馈残差后 norm2。",
+        "堆叠全部层后还必须执行 encoder.norm 对应的末端 LayerNorm。",
+        "原 FullAttention 以 output_attention=False 构造，因此各层注意力矩阵不可见且不构成组件输出。",
+        "源码未传入 Encoder.conv_layers，所以不实现下采样 ConvLayer。"
+      ],
+      "rationale": "将 AttentionLayer、FullAttention、EncoderLayer 和 Encoder 保持为一个粗粒度编码槽位，同时逐项给出原 state_dict 权重映射。"
+    },
+    {
+      "name": "decoder",
+      "class_name": "DecoderNoOpComponent",
+      "dimension": "no_op；恒等张量透传，无独立序列或解码维度",
+      "files": [
+        "components/decoder.py"
+      ],
+      "source_location": "iTransformer.py::Model.__init__、Model.forecast、Model.imputation、Model.anomaly_detection、Model.classification",
+      "input_spec": "可接收任意 Tensor x；其 forward 是精确恒等透传。实际 iTransformer 前向中没有独立 decoder 输入，x_dec 和 x_mark_dec 均未使用。",
+      "output_spec": "与输入完全相同的 Tensor；正常装配时该组件被显式旁路，不对编码结果增加操作。",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "这是真实恒等组件，不包含伪造的 Linear、DecoderLayer 或跨注意力参数。",
+        "为保持与原前向图一致，实际装配应从 encoder 直接连接 postprocessing；decoder 槽位仅用于满足固定槽位结构。",
+        "forecast 和 imputation 接收的 x_dec、x_mark_dec 必须忽略，imputation 的 mask 也必须忽略。"
+      ],
+      "rationale": "源码没有实例化 Decoder、DecoderLayer 或任何跨注意力，预测头属于 postprocessing，不能冒充 decoder。"
+    },
+    {
+      "name": "postprocessing",
+      "class_name": "PostprocessingComponent",
+      "dimension": "forecast/imputation/anomaly_detection 将 [B, N, d_model] 投影并重排回时间轴；classification 展平变量 token 后分类",
+      "files": [
+        "components/postprocessing.py"
+      ],
+      "source_location": "iTransformer.py::Model.__init__、Model.forecast、Model.imputation、Model.anomaly_detection、Model.classification、Model.forward",
+      "input_spec": "encoded: Tensor [B, N, d_model]；非分类分支额外接收 means/stdev: Tensor [B, 1, N]；分类分支不需要统计量。",
+      "output_spec": "long_term_forecast/short_term_forecast: Tensor [B, pred_len, N]；imputation: Tensor [B, L, N]；anomaly_detection: Tensor [B, L, N]；classification: Tensor [B, num_class]。",
+      "weight_mapping": {
+        "projection.weight": "postprocessing.projection.weight",
+        "projection.bias": "postprocessing.projection.bias"
+      },
+      "adapter_notes": [
+        "forecast 投影到 pred_len 维，imputation 和 anomaly_detection 投影到 seq_len 维；分类投影输入宽度为 d_model * enc_in。",
+        "非分类输出先按 permute(0, 2, 1) 从 [B, N, time] 重排为 [B, time, N]，再沿变量维裁剪到 N。",
+        "反归一化使用预处理旁路返回的 stdev/means，缩放与偏移沿输出时间维 repeat。",
+        "forecast 最后执行 [:, -pred_len:, :]；classification 使用 GELU、Dropout、reshape(B, -1) 后接分类 Linear，且不执行反归一化。"
+      ],
+      "rationale": "统一容纳所有任务相关线性头、输出重排、裁剪和反归一化，同时保持各任务分支的计算语义。"
+    }
+  ],
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "forecast/imputation/anomaly_detection: x_enc [B, L, N]",
+      "output": "x_norm [B, L, N]；并联旁路 means [B, 1, N]、stdev [B, 1, N] 保存至 postprocessing",
+      "adapter_note": "分类分支不执行本步骤，直接进入 embedding_tokenization。归一化统计量 detach，不沿旁路传递梯度。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "forecast/imputation: x_norm [B, L, N] 与 x_mark_enc [B, L, M]；anomaly_detection: x_norm [B, L, N] 且 x_mark=None；classification: 原始 x_enc [B, L, N] 且 x_mark=None",
+      "output": "tokens [B, N, d_model]",
+      "adapter_note": "内部执行 permute(0,2,1)。有标记时沿通道维拼接 values 与 marks；必须满足拼接后的通道数等于 seq_len，否则使用明确错误 adapter，不做额外投影。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "tokens [B, N, d_model]",
+      "output": "encoded [B, N, d_model]",
+      "adapter_note": "attn_mask=None。每个 EncoderLayer 的内部接线为 attention residual -> norm1 -> 1x1 Conv1d FFN -> norm2；所有层之后执行末端 LayerNorm。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded [B, N, d_model]",
+      "output": "encoded [B, N, d_model]",
+      "adapter_note": "实际前向显式旁路该 no_op 槽位，encoded 直接传给 postprocessing；恒等组件仅定义真实透传契约。x_dec、x_mark_dec 和 mask 不进入任何组件。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "forecast: encoded [B, N, d_model] + means/stdev；imputation: encoded [B, N, d_model] + means/stdev；anomaly_detection: encoded [B, N, d_model] + means/stdev；classification: encoded [B, N, d_model]",
+      "output": "forecast: [B, pred_len, N]；imputation: [B, L, N]；anomaly_detection: [B, L, N]；classification: [B, num_class]",
+      "adapter_note": "非分类分支执行任务 Linear -> permute -> 变量维裁剪 -> stdev 乘法与 means 加法；forecast 再裁剪最后 pred_len 个时间位。分类分支执行 GELU -> Dropout -> flatten -> Linear，不使用 means/stdev。"
+    },
+    {
+      "order": 6,
+      "component": "preprocessing",
+      "input": "classification: 原始 x_enc [B, L, N]",
+      "output": "原始 x_enc [B, L, N]",
+      "adapter_note": "分类分支的显式旁路记录：预处理统计量不存在，x_enc 不改变，直接传给 embedding_tokenization。"
+    },
+    {
+      "order": 7,
+      "component": "embedding_tokenization",
+      "input": "classification: 原始 x_enc [B, L, N]，x_mark=None",
+      "output": "tokens [B, N, d_model]",
+      "adapter_note": "分类路径的 embedding 明确禁用时间标记；不得复用 forecast/imputation 的 x_mark 拼接路径。"
+    },
+    {
+      "order": 8,
+      "component": "encoder",
+      "input": "classification tokens [B, N, d_model]",
+      "output": "classification encoded [B, N, d_model]",
+      "adapter_note": "与回归路径使用相同编码器计算和权重；不存在分类专用 encoder。"
+    },
+    {
+      "order": 9,
+      "component": "decoder",
+      "input": "classification encoded [B, N, d_model]",
+      "output": "classification encoded [B, N, d_model]",
+      "adapter_note": "分类路径同样显式旁路 no_op decoder。"
+    },
+    {
+      "order": 10,
+      "component": "postprocessing",
+      "input": "classification encoded [B, N, d_model]",
+      "output": "class_logits [B, num_class]",
+      "adapter_note": "GELU -> Dropout -> reshape [B, N*d_model] -> Linear(N*d_model, num_class)。不执行归一化或反归一化。"
+    }
+  ],
+  "notes": "实现严格保留 ITRANSFORMER 的五槽位结构。preprocessing 仅用于 forecast、short_term_forecast、imputation 和 anomaly_detection；classification 绕过该槽位。decoder 是无参数的恒等组件，但在实际前向图中被旁路，因为原模型不存在 Decoder、DecoderLayer 或跨注意力。原源码 DataEmbedding_inverted 的 value_embedding 固定构造为 Linear(seq_len, d_model)，但有 x_mark 时又沿变量维拼接 values 与 marks，因此源码自身要求 N+M=seq_len；若调用框架统一提供 [B,L,N] 标记张量，则仅在 2N=seq_len 时兼容。本实现保留该语义并显式报告不匹配，未添加会改变模型计算或权重结构的替代投影。所有权重映射均以原 Model.state_dict 路径为准；encoder 中 {i} 按 0 到 e_layers-1 展开。FullAttention 的 output_attention=False，故不返回注意力矩阵。x_dec、x_mark_dec 与 imputation mask 均不参与计算。实现未纳入 DSAttention、ProbAttention、ReformerLayer、TwoStageAttentionLayer、普通 DataEmbedding、位置/时间嵌入、PatchEmbedding、ConvLayer 或 TokenEmbedding，因为它们不在 ITRANSFORMER 的实际前向路径中。"
+}

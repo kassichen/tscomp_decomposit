@@ -1,0 +1,129 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "none",
+      "source_location": "no_op",
+      "input_spec": "(B, L, C)",
+      "output_spec": "(B, L, C)",
+      "weight_source": [],
+      "rationale": "模型没有独立的预处理步骤（如归一化、填充、掩码等），输入直接进入编码器，因此设为 no_op。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "none",
+      "source_location": "no_op",
+      "input_spec": "(B, L, C)",
+      "output_spec": "(B, L, C)",
+      "weight_source": [],
+      "rationale": "模型没有嵌入或分词阶段，原始数值特征直接输入，因此设为 no_op。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "time (seq_len) and feature (enc_in)",
+      "source_location": "zoo/models/tsmixer.py: forward, lines 22-25",
+      "input_spec": "(B, L, C)",
+      "output_spec": "(B, L, C)",
+      "weight_source": [
+        "time_fc1.weight",
+        "time_fc1.bias",
+        "time_fc2.weight",
+        "time_fc2.bias",
+        "feat_fc1.weight",
+        "feat_fc1.bias",
+        "feat_fc2.weight",
+        "feat_fc2.bias"
+      ],
+      "rationale": "编码器由两个核心混合模块组成：时间混合（time_mixing_with_residual）和特征混合（feature_mixing_with_residual），两者均带残差连接。输入先经过时间混合（permute为(B,C,L)后做线性变换+GELU+残差），再经过特征混合（permute回(B,L,C)后做线性变换+GELU+残差）。这两个模块共同构成编码主干，没有其他编码层。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "none",
+      "source_location": "no_op",
+      "input_spec": "none",
+      "output_spec": "none",
+      "weight_source": [],
+      "rationale": "模型没有独立的解码器结构，预测头属于后处理，因此设为 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "time (seq_len -> pred_len)",
+      "source_location": "zoo/models/tsmixer.py: forward, lines 26-27",
+      "input_spec": "(B, L, C)",
+      "output_spec": "(B, H, C)",
+      "weight_source": [
+        "head.weight",
+        "head.bias"
+      ],
+      "rationale": "后处理包含预测头：将编码器输出的(B, L, C) permute为(B, C, L)，通过线性层head将序列长度L映射到预测长度H，再permute回(B, H, C)作为最终输出。没有逆归一化或残差恢复。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "time_mixing_with_residual",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "时间混合是编码器的一部分，与特征混合共同构成编码主干，不应单独拆分为组件。"
+    },
+    {
+      "name": "feature_mixing_with_residual",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "特征混合是编码器的一部分，与时间混合共同构成编码主干，不应单独拆分为组件。"
+    },
+    {
+      "name": "prediction_head",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "预测头属于输出后处理阶段，负责将编码后的序列长度映射到预测长度，不应视为解码器。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "raw_input (B, L, C)",
+      "output_to": "encoder",
+      "note": "no_op，直接透传输入。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing",
+      "output_to": "encoder",
+      "note": "no_op，直接透传。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization",
+      "output_to": "postprocessing",
+      "note": "先时间混合（permute为(B,C,L) -> time_fc1 -> GELU -> time_fc2 -> 残差加回），再特征混合（permute回(B,L,C) -> feat_fc1 -> GELU -> feat_fc2 -> 残差加回）。输出仍为(B, L, C)。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "encoder",
+      "output_to": "postprocessing",
+      "note": "no_op，直接透传。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "decoder",
+      "output_to": "output (B, H, C)",
+      "note": "将(B, L, C) permute为(B, C, L)，通过head线性层映射到(B, C, H)，再permute回(B, H, C)输出。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "decoder 作为独立组件",
+      "reason": "模型没有解码器结构，预测头属于后处理，不能冒充解码器。"
+    },
+    {
+      "name": "时间混合和特征混合拆分为独立组件",
+      "reason": "两者紧密耦合构成编码器主干，且无其他编码层，合并为encoder更符合粗粒度规划原则。"
+    }
+  ],
+  "summary": "TSMixer-lite 模型被规划为5个固定槽位：preprocessing（no_op）、embedding_tokenization（no_op）、encoder（包含时间混合和特征混合两个残差模块）、decoder（no_op）、postprocessing（包含线性预测头）。所有可训练权重均位于encoder和postprocessing中。前向流程为：输入(B,L,C)经预处理和嵌入（均透传）进入编码器，编码器先做时间混合再做特征混合，输出仍为(B,L,C)；然后经解码器（透传）进入后处理，通过线性层将序列长度映射到预测长度，最终输出(B,H,C)。"
+}

@@ -1,0 +1,227 @@
+{
+  "files": [
+    {
+      "path": "timemixer_components/__init__.py",
+      "content": "from .preprocessing import Preprocessing\nfrom .embedding_tokenization import EmbeddingTokenization\nfrom .encoder import Encoder\nfrom .decoder import Decoder\nfrom .postprocessing import Postprocessing\n\n__all__ = [\n    \"Preprocessing\",\n    \"EmbeddingTokenization\",\n    \"Encoder\",\n    \"Decoder\",\n    \"Postprocessing\",\n]\n"
+    },
+    {
+      "path": "timemixer_components/common.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass moving_avg(nn.Module):\n    def __init__(self, kernel_size, stride):\n        super().__init__()\n        self.kernel_size = kernel_size\n        self.avg = nn.AvgPool1d(kernel_size=kernel_size, stride=stride, padding=0)\n\n    def forward(self, x):\n        front = x[:, 0:1, :].repeat(1, (self.kernel_size - 1) // 2, 1)\n        end = x[:, -1:, :].repeat(1, (self.kernel_size - 1) // 2, 1)\n        x = torch.cat([front, x, end], dim=1)\n        x = self.avg(x.permute(0, 2, 1))\n        return x.permute(0, 2, 1)\n\n\nclass series_decomp(nn.Module):\n    def __init__(self, kernel_size):\n        super().__init__()\n        self.moving_avg = moving_avg(kernel_size, stride=1)\n\n    def forward(self, x):\n        moving_mean = self.moving_avg(x)\n        return x - moving_mean, moving_mean\n\n\nclass DFT_series_decomp(nn.Module):\n    def __init__(self, top_k=5):\n        super().__init__()\n        self.top_k = top_k\n\n    def forward(self, x):\n        xf = torch.fft.rfft(x, dim=1)\n        freq = abs(xf)\n        freq[0] = 0\n        top_k_freq, _ = torch.topk(freq, k=self.top_k)\n        xf[freq <= top_k_freq.min()] = 0\n        x_season = torch.fft.irfft(xf, dim=1)\n        x_trend = x - x_season\n        return x_season, x_trend\n\n\nclass MultiScaleSeasonMixing(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.down_sampling_layers = nn.ModuleList(\n            [\n                nn.Sequential(\n                    nn.Linear(\n                        configs.seq_len // (configs.down_sampling_window ** i),\n                        configs.seq_len // (configs.down_sampling_window ** (i + 1)),\n                    ),\n                    nn.GELU(),\n                    nn.Linear(\n                        configs.seq_len // (configs.down_sampling_window ** (i + 1)),\n                        configs.seq_len // (configs.down_sampling_window ** (i + 1)),\n                    ),\n                )\n                for i in range(configs.down_sampling_layers)\n            ]\n        )\n\n    def forward(self, season_list):\n        out_high = season_list[0]\n        out_low = season_list[1]\n        out_season_list = [out_high.permute(0, 2, 1)]\n\n        for i in range(len(season_list) - 1):\n            out_low_res = self.down_sampling_layers[i](out_high)\n            out_low = out_low + out_low_res\n            out_high = out_low\n            if i + 2 <= len(season_list) - 1:\n                out_low = season_list[i + 2]\n            out_season_list.append(out_high.permute(0, 2, 1))\n\n        return out_season_list\n\n\nclass MultiScaleTrendMixing(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.up_sampling_layers = nn.ModuleList(\n            [\n                nn.Sequential(\n                    nn.Linear(\n                        configs.seq_len // (configs.down_sampling_window ** (i + 1)),\n                        configs.seq_len // (configs.down_sampling_window ** i),\n                    ),\n                    nn.GELU(),\n                    nn.Linear(\n                        configs.seq_len // (configs.down_sampling_window ** i),\n                        configs.seq_len // (configs.down_sampling_window ** i),\n                    ),\n                )\n                for i in reversed(range(configs.down_sampling_layers))\n            ]\n        )\n\n    def forward(self, trend_list):\n        trend_list_reverse = trend_list.copy()\n        trend_list_reverse.reverse()\n        out_low = trend_list_reverse[0]\n        out_high = trend_list_reverse[1]\n        out_trend_list = [out_low.permute(0, 2, 1)]\n\n        for i in range(len(trend_list_reverse) - 1):\n            out_high_res = self.up_sampling_layers[i](out_low)\n            out_high = out_high + out_high_res\n            out_low = out_high\n            if i + 2 <= len(trend_list_reverse) - 1:\n                out_high = trend_list_reverse[i + 2]\n            out_trend_list.append(out_low.permute(0, 2, 1))\n\n        out_trend_list.reverse()\n        return out_trend_list\n\n\nclass Normalize(nn.Module):\n    def __init__(self, num_features, eps=1e-5, affine=False, subtract_last=False, non_norm=False):\n        super().__init__()\n        self.num_features = num_features\n        self.eps = eps\n        self.affine = affine\n        self.subtract_last = subtract_last\n        self.non_norm = non_norm\n        if self.affine:\n            self._init_params()\n\n    def forward(self, x, mode):\n        if mode == \"norm\":\n            self._get_statistics(x)\n            return self._normalize(x)\n        if mode == \"denorm\":\n            return self._denormalize(x)\n        raise NotImplementedError(mode)\n\n    def _init_params(self):\n        self.affine_weight = nn.Parameter(torch.ones(self.num_features))\n        self.affine_bias = nn.Parameter(torch.zeros(self.num_features))\n\n    def _get_statistics(self, x):\n        dim2reduce = tuple(range(1, x.ndim - 1))\n        if self.subtract_last:\n            self.last = x[:, -1, :].unsqueeze(1)\n        else:\n            self.mean = torch.mean(x, dim=dim2reduce, keepdim=True).detach()\n        self.stdev = torch.sqrt(\n            torch.var(x, dim=dim2reduce, keepdim=True, unbiased=False) + self.eps\n        ).detach()\n\n    def _normalize(self, x):\n        if self.non_norm:\n            return x\n        if self.subtract_last:\n            x = x - self.last\n        else:\n            x = x - self.mean\n        x = x / self.stdev\n        if self.affine:\n            x = x * self.affine_weight\n            x = x + self.affine_bias\n        return x\n\n    def _denormalize(self, x):\n        if self.non_norm:\n            return x\n        if self.affine:\n            x = x - self.affine_bias\n            x = x / (self.affine_weight + self.eps * self.eps)\n        x = x * self.stdev\n        if self.subtract_last:\n            return x + self.last\n        return x + self.mean\n"
+    },
+    {
+      "path": "timemixer_components/preprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\n\nfrom .common import Normalize, series_decomp\n\n\nclass Preprocessing(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.configs = configs\n        self.normalize_layers = nn.ModuleList(\n            [\n                Normalize(\n                    configs.enc_in,\n                    affine=True,\n                    non_norm=configs.use_norm == 0,\n                )\n                for _ in range(configs.down_sampling_layers + 1)\n            ]\n        )\n        self.preprocess = series_decomp(configs.moving_avg)\n\n    def _multi_scale_process_inputs(self, x_enc, x_mark_enc):\n        method = self.configs.down_sampling_method\n        if method == \"max\":\n            down_pool = nn.MaxPool1d(\n                self.configs.down_sampling_window, return_indices=False\n            )\n        elif method == \"avg\":\n            down_pool = nn.AvgPool1d(self.configs.down_sampling_window)\n        elif method == \"conv\":\n            padding = 1 if torch.__version__ >= \"1.5.0\" else 2\n            down_pool = nn.Conv1d(\n                in_channels=self.configs.enc_in,\n                out_channels=self.configs.enc_in,\n                kernel_size=3,\n                padding=padding,\n                stride=self.configs.down_sampling_window,\n                padding_mode=\"circular\",\n                bias=False,\n            )\n        else:\n            return x_enc, x_mark_enc\n\n        x_enc = x_enc.permute(0, 2, 1)\n        x_enc_ori = x_enc\n        x_mark_enc_mark_ori = x_mark_enc\n\n        x_enc_sampling_list = [x_enc.permute(0, 2, 1)]\n        x_mark_sampling_list = []\n        if x_mark_enc is not None:\n            x_mark_sampling_list.append(x_mark_enc)\n\n        for _ in range(self.configs.down_sampling_layers):\n            x_enc_sampling = down_pool(x_enc_ori)\n            x_enc_sampling_list.append(x_enc_sampling.permute(0, 2, 1))\n            x_enc_ori = x_enc_sampling\n\n            if x_mark_enc is not None:\n                x_mark_sampling_list.append(\n                    x_mark_enc_mark_ori[:, :: self.configs.down_sampling_window, :]\n                )\n                x_mark_enc_mark_ori = x_mark_enc_mark_ori[\n                    :, :: self.configs.down_sampling_window, :\n                ]\n\n        x_mark_enc = x_mark_sampling_list if x_mark_enc is not None else None\n        return x_enc_sampling_list, x_mark_enc\n\n    def _reshape_channel_independent(self, x):\n        batch, length, features = x.size()\n        return x.permute(0, 2, 1).contiguous().reshape(\n            batch * features, length, 1\n        )\n\n    def _repeat_marks(self, x_mark, feature_count):\n        return x_mark.repeat(feature_count, 1, 1)\n\n    def process(\n        self,\n        task_name,\n        x_enc,\n        x_mark_enc=None,\n        mask=None,\n    ):\n        batch_size = x_enc.size(0)\n        state = {\n            \"task_name\": task_name,\n            \"batch_size\": batch_size,\n            \"original_mark\": x_mark_enc,\n            \"values\": [],\n            \"marks\": [],\n            \"seasonal\": None,\n            \"trends\": None,\n            \"mask_means\": None,\n            \"mask_stdev\": None,\n        }\n\n        if task_name == \"imputation\":\n            means = torch.sum(x_enc, dim=1) / torch.sum(mask == 1, dim=1)\n            means = means.unsqueeze(1).detach()\n            x_enc = x_enc - means\n            x_enc = x_enc.masked_fill(mask == 0, 0)\n            stdev = torch.sqrt(\n                torch.sum(x_enc * x_enc, dim=1)\n                / torch.sum(mask == 1, dim=1)\n                + 1e-5\n            )\n            stdev = stdev.unsqueeze(1).detach()\n            x_enc = x_enc / stdev\n            state[\"mask_means\"] = means\n            state[\"mask_stdev\"] = stdev\n\n        x_scales, mark_scales = self._multi_scale_process_inputs(\n            x_enc, x_mark_enc\n        )\n\n        if task_name in (\"long_term_forecast\", \"short_term_forecast\"):\n            normalized_scales = []\n            for index, x in enumerate(x_scales):\n                x = self.normalize_layers[index](x, \"norm\")\n                normalized_scales.append(x)\n\n            seasonal_scales = []\n            trend_scales = []\n            for x in normalized_scales:\n                feature_count = x.size(2)\n                if self.configs.channel_independence:\n                    state[\"values\"].append(self._reshape_channel_independent(x))\n                    if mark_scales is not None:\n                        state[\"marks\"].append(\n                            self._repeat_marks(mark_scales[len(state[\"values\"]) - 1], feature_count)\n                        )\n                else:\n                    seasonal, trend = self.preprocess(x)\n                    seasonal_scales.append(seasonal)\n                    trend_scales.append(trend)\n                    state[\"values\"].append(x)\n                    if mark_scales is not None:\n                        state[\"marks\"].append(mark_scales[len(state[\"values\"]) - 1])\n\n            if not self.configs.channel_independence:\n                state[\"seasonal\"] = seasonal_scales\n                state[\"trends\"] = trend_scales\n\n        elif task_name == \"anomaly_detection\":\n            for index, x in enumerate(x_scales):\n                x = self.normalize_layers[index](x, \"norm\")\n                if self.configs.channel_independence:\n                    state[\"values\"].append(self._reshape_channel_independent(x))\n                else:\n                    state[\"values\"].append(x)\n\n        elif task_name == \"imputation\":\n            for index, x in enumerate(x_scales):\n                feature_count = x.size(2)\n                if self.configs.channel_independence:\n                    state[\"values\"].append(self._reshape_channel_independent(x))\n                    if mark_scales is not None:\n                        state[\"marks\"].append(\n                            self._repeat_marks(mark_scales[index], feature_count)\n                        )\n                else:\n                    state[\"values\"].append(x)\n                    if mark_scales is not None:\n                        state[\"marks\"].append(mark_scales[index])\n\n        elif task_name == \"classification\":\n            for index, x in enumerate(x_scales):\n                state[\"values\"].append(x)\n\n        else:\n            raise ValueError(\"Other tasks implemented yet\")\n\n        return state\n\n    def denormalize(self, x, scale_index=0):\n        return self.normalize_layers[scale_index](x, \"denorm\")\n"
+    },
+    {
+      "path": "timemixer_components/embedding_tokenization.py",
+      "content": "import math\n\nimport torch\nimport torch.nn as nn\n\n\nclass TokenEmbedding(nn.Module):\n    def __init__(self, c_in, d_model):\n        super().__init__()\n        padding = 1 if torch.__version__ >= \"1.5.0\" else 2\n        self.tokenConv = nn.Conv1d(\n            in_channels=c_in,\n            out_channels=d_model,\n            kernel_size=3,\n            padding=padding,\n            padding_mode=\"circular\",\n            bias=False,\n        )\n        for module in self.modules():\n            if isinstance(module, nn.Conv1d):\n                nn.init.kaiming_normal_(\n                    module.weight, mode=\"fan_in\", nonlinearity=\"leaky_relu\"\n                )\n\n    def forward(self, x):\n        x = self.tokenConv(x.permute(0, 2, 1)).transpose(1, 2)\n        return x\n\n\nclass FixedEmbedding(nn.Module):\n    def __init__(self, c_in, d_model):\n        super().__init__()\n        w = torch.zeros(c_in, d_model).float()\n        position = torch.arange(0, c_in).float().unsqueeze(1)\n        div_term = (\n            torch.arange(0, d_model, 2).float()\n            * -(math.log(10000.0) / d_model)\n        ).exp()\n        w[:, 0::2] = torch.sin(position * div_term)\n        w[:, 1::2] = torch.cos(position * div_term)\n        self.emb = nn.Embedding(c_in, d_model)\n        self.emb.weight = nn.Parameter(w, requires_grad=False)\n\n    def forward(self, x):\n        return self.emb(x).detach()\n\n\nclass TemporalEmbedding(nn.Module):\n    def __init__(self, d_model, embed_type=\"fixed\", freq=\"h\"):\n        super().__init__()\n        minute_size = 4\n        hour_size = 24\n        weekday_size = 7\n        day_size = 32\n        month_size = 13\n        Embed = FixedEmbedding if embed_type == \"fixed\" else nn.Embedding\n\n        if freq == \"t\":\n            self.minute_embed = Embed(minute_size, d_model)\n        self.hour_embed = Embed(hour_size, d_model)\n        self.weekday_embed = Embed(weekday_size, d_model)\n        self.day_embed = Embed(day_size, d_model)\n        self.month_embed = Embed(month_size, d_model)\n\n    def forward(self, x):\n        x = x.long()\n        minute_x = self.minute_embed(x[:, :, 4]) if hasattr(self, \"minute_embed\") else 0.0\n        hour_x = self.hour_embed(x[:, :, 3])\n        weekday_x = self.weekday_embed(x[:, :, 2])\n        day_x = self.day_embed(x[:, :, 1])\n        month_x = self.month_embed(x[:, :, 0])\n        return hour_x + weekday_x + day_x + month_x + minute_x\n\n\nclass TimeFeatureEmbedding(nn.Module):\n    def __init__(self, d_model, embed_type=\"timeF\", freq=\"h\"):\n        super().__init__()\n        freq_map = {\n            \"h\": 4,\n            \"t\": 5,\n            \"s\": 6,\n            \"m\": 1,\n            \"a\": 1,\n            \"w\": 2,\n            \"d\": 3,\n            \"b\": 3,\n        }\n        self.embed = nn.Linear(freq_map[freq], d_model, bias=False)\n\n    def forward(self, x):\n        return self.embed(x)\n\n\nclass DataEmbeddingWoPos(nn.Module):\n    def __init__(self, c_in, d_model, embed_type=\"fixed\", freq=\"h\", dropout=0.1):\n        super().__init__()\n        self.value_embedding = TokenEmbedding(c_in, d_model)\n        self.temporal_embedding = (\n            TimeFeatureEmbedding(d_model, embed_type, freq)\n            if embed_type == \"timeF\"\n            else TemporalEmbedding(d_model, embed_type, freq)\n        )\n        self.dropout = nn.Dropout(p=dropout)\n\n    def forward(self, x, x_mark=None):\n        if x_mark is None:\n            x = self.value_embedding(x)\n        else:\n            x = self.value_embedding(x) + self.temporal_embedding(x_mark)\n        return self.dropout(x)\n\n\nclass EmbeddingTokenization(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        c_in = 1 if configs.channel_independence else configs.enc_in\n        self.enc_embedding = DataEmbeddingWoPos(\n            c_in=c_in,\n            d_model=configs.d_model,\n            embed_type=configs.embed,\n            freq=configs.freq,\n            dropout=configs.dropout,\n        )\n\n    def forward(self, state):\n        task_name = state[\"task_name\"]\n        values = state[\"values\"]\n\n        if task_name in (\"long_term_forecast\", \"short_term_forecast\"):\n            if self.enc_embedding.value_embedding.tokenConv.in_channels == 1:\n                scale_values = values\n            else:\n                scale_values = state[\"seasonal\"]\n\n            outputs = []\n            for index, x in enumerate(scale_values):\n                x_mark = state[\"marks\"][index] if state[\"marks\"] else None\n                outputs.append(self.enc_embedding(x, x_mark))\n            return outputs\n\n        outputs = []\n        for x in values:\n            outputs.append(self.enc_embedding(x, None))\n        return outputs\n"
+    },
+    {
+      "path": "timemixer_components/encoder.py",
+      "content": "import torch\nimport torch.nn as nn\n\nfrom .common import (\n    DFT_series_decomp,\n    MultiScaleSeasonMixing,\n    MultiScaleTrendMixing,\n    series_decomp,\n)\n\n\nclass PastDecomposableMixing(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.channel_independence = configs.channel_independence\n\n        if configs.decomp_method == \"moving_avg\":\n            self.decomposition = series_decomp(configs.moving_avg)\n        elif configs.decomp_method == \"dft_decomp\":\n            self.decomposition = DFT_series_decomp(configs.top_k)\n        else:\n            raise ValueError(\"decompsition is error\")\n\n        if not configs.channel_independence:\n            self.cross_layer = nn.Sequential(\n                nn.Linear(configs.d_model, configs.d_ff),\n                nn.GELU(),\n                nn.Linear(configs.d_ff, configs.d_model),\n            )\n\n        self.mixing_multi_scale_season = MultiScaleSeasonMixing(configs)\n        self.mixing_multi_scale_trend = MultiScaleTrendMixing(configs)\n        self.out_cross_layer = nn.Sequential(\n            nn.Linear(configs.d_model, configs.d_ff),\n            nn.GELU(),\n            nn.Linear(configs.d_ff, configs.d_model),\n        )\n\n    def forward(self, x_list):\n        length_list = [x.size(1) for x in x_list]\n        season_list = []\n        trend_list = []\n\n        for x in x_list:\n            season, trend = self.decomposition(x)\n            if not self.channel_independence:\n                season = self.cross_layer(season)\n                trend = self.cross_layer(trend)\n            season_list.append(season.permute(0, 2, 1))\n            trend_list.append(trend.permute(0, 2, 1))\n\n        out_season_list = self.mixing_multi_scale_season(season_list)\n        out_trend_list = self.mixing_multi_scale_trend(trend_list)\n\n        out_list = []\n        for original, out_season, out_trend, length in zip(\n            x_list, out_season_list, out_trend_list, length_list\n        ):\n            out = out_season + out_trend\n            if self.channel_independence:\n                out = original + self.out_cross_layer(out)\n            out_list.append(out[:, :length, :])\n        return out_list\n\n\nclass Encoder(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.layer = configs.e_layers\n        self.pdm_blocks = nn.ModuleList(\n            [PastDecomposableMixing(configs) for _ in range(configs.e_layers)]\n        )\n\n    def forward(self, enc_out_list):\n        for block in self.pdm_blocks:\n            enc_out_list = block(enc_out_list)\n        return enc_out_list\n"
+    },
+    {
+      "path": "timemixer_components/decoder.py",
+      "content": "import torch.nn as nn\n\n\nclass Decoder(nn.Module):\n    \"\"\"Explicit no-op slot for TIMEMIXER's non-existent decoder stage.\"\"\"\n\n    def __init__(self, configs=None):\n        super().__init__()\n        self.configs = configs\n\n    def forward(self, x):\n        return x\n"
+    },
+    {
+      "path": "timemixer_components/postprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass Postprocessing(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.configs = configs\n        self.task_name = configs.task_name\n        self.pred_len = configs.pred_len\n\n        if self.task_name in (\"long_term_forecast\", \"short_term_forecast\"):\n            self.predict_layers = nn.ModuleList(\n                [\n                    nn.Linear(\n                        configs.seq_len // (configs.down_sampling_window ** i),\n                        configs.pred_len,\n                    )\n                    for i in range(configs.down_sampling_layers + 1)\n                ]\n            )\n\n            if configs.channel_independence:\n                self.projection_layer = nn.Linear(configs.d_model, 1, bias=True)\n            else:\n                self.projection_layer = nn.Linear(\n                    configs.d_model, configs.c_out, bias=True\n                )\n                self.out_res_layers = nn.ModuleList(\n                    [\n                        nn.Linear(\n                            configs.seq_len // (configs.down_sampling_window ** i),\n                            configs.seq_len // (configs.down_sampling_window ** i),\n                        )\n                        for i in range(configs.down_sampling_layers + 1)\n                    ]\n                )\n                self.regression_layers = nn.ModuleList(\n                    [\n                        nn.Linear(\n                            configs.seq_len // (configs.down_sampling_window ** i),\n                            configs.pred_len,\n                        )\n                        for i in range(configs.down_sampling_layers + 1)\n                    ]\n                )\n\n        if self.task_name in (\"imputation\", \"anomaly_detection\"):\n            if configs.channel_independence:\n                self.projection_layer = nn.Linear(configs.d_model, 1, bias=True)\n            else:\n                self.projection_layer = nn.Linear(\n                    configs.d_model, configs.c_out, bias=True\n                )\n\n        if self.task_name == \"classification\":\n            self.act = F.gelu\n            self.dropout = nn.Dropout(configs.dropout)\n            self.projection = nn.Linear(\n                configs.d_model * configs.seq_len, configs.num_class\n            )\n\n    def out_projection(self, dec_out, index, out_res):\n        dec_out = self.projection_layer(dec_out)\n        out_res = out_res.permute(0, 2, 1)\n        out_res = self.out_res_layers[index](out_res)\n        out_res = self.regression_layers[index](out_res).permute(0, 2, 1)\n        return dec_out + out_res\n\n    def _forecast(self, state, enc_out_list, denormalize):\n        dec_out_list = []\n        batch_size = state[\"batch_size\"]\n\n        if self.configs.channel_independence:\n            for index, enc_out in enumerate(enc_out_list):\n                dec_out = self.predict_layers[index](\n                    enc_out.permute(0, 2, 1)\n                ).permute(0, 2, 1)\n                dec_out = self.projection_layer(dec_out)\n                dec_out = dec_out.reshape(\n                    batch_size, self.configs.c_out, self.pred_len\n                ).permute(0, 2, 1).contiguous()\n                dec_out_list.append(dec_out)\n        else:\n            for index, enc_out, out_res in zip(\n                range(len(enc_out_list)), enc_out_list, state[\"trends\"]\n            ):\n                dec_out = self.predict_layers[index](\n                    enc_out.permute(0, 2, 1)\n                ).permute(0, 2, 1)\n                dec_out = self.out_projection(dec_out, index, out_res)\n                dec_out_list.append(dec_out)\n\n        dec_out = torch.stack(dec_out_list, dim=-1).sum(-1)\n        return denormalize(dec_out, 0)\n\n    def _classification(self, state, enc_out_list):\n        enc_out = enc_out_list[0]\n        output = self.act(enc_out)\n        output = self.dropout(output)\n        output = output * state[\"original_mark\"].unsqueeze(-1)\n        output = output.reshape(output.shape[0], -1)\n        return self.projection(output)\n\n    def _anomaly_detection(self, state, enc_out_list, denormalize):\n        batch_size = state[\"batch_size\"]\n        dec_out = self.projection_layer(enc_out_list[0])\n        dec_out = dec_out.reshape(\n            batch_size, self.configs.c_out, -1\n        ).permute(0, 2, 1).contiguous()\n        return denormalize(dec_out, 0)\n\n    def _imputation(self, state, enc_out_list):\n        batch_size = state[\"batch_size\"]\n        dec_out = self.projection_layer(enc_out_list[0])\n        dec_out = dec_out.reshape(\n            batch_size, self.configs.c_out, -1\n        ).permute(0, 2, 1).contiguous()\n\n        means = state[\"mask_means\"]\n        stdev = state[\"mask_stdev\"]\n        length = dec_out.size(1)\n        dec_out = dec_out * stdev[:, 0, :].unsqueeze(1).repeat(1, length, 1)\n        dec_out = dec_out + means[:, 0, :].unsqueeze(1).repeat(1, length, 1)\n        return dec_out\n\n    def forward(self, state, enc_out_list, denormalize=None):\n        if self.task_name in (\"long_term_forecast\", \"short_term_forecast\"):\n            if denormalize is None:\n                raise ValueError(\"forecast requires the preprocessing denormalizer\")\n            return self._forecast(state, enc_out_list, denormalize)\n        if self.task_name == \"classification\":\n            return self._classification(state, enc_out_list)\n        if self.task_name == \"anomaly_detection\":\n            if denormalize is None:\n                raise ValueError(\"anomaly_detection requires the preprocessing denormalizer\")\n            return self._anomaly_detection(state, enc_out_list, denormalize)\n        if self.task_name == \"imputation\":\n            return self._imputation(state, enc_out_list)\n        raise ValueError(\"Other tasks implemented yet\")\n"
+    }
+  ],
+  "components": [
+    {
+      "name": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "多尺度时间长度 L_i≈seq_len/down_sampling_window^i；原始特征维 N，或 channel-independent 折叠后的 B*N×1",
+      "files": [
+        "timemixer_components/preprocessing.py",
+        "timemixer_components/common.py"
+      ],
+      "source_location": "TimeMixer.py: Model.__multi_scale_process_inputs, Model.pre_enc, Model.forecast, Model.imputation, Model.anomaly_detection; Autoformer_EncDec.py: series_decomp, moving_avg; StandardNorm.py: Normalize",
+      "input_spec": "forecast/anomaly/classification: x_enc [B,L,N]，forecast 可带 x_mark_enc [B,L,M]；imputation: x_enc [B,L,N] 和 mask [B,L,N]。输出 state 中的 values 为各尺度列表；forecast 非 channel-independent 时 seasonal/trends 为对应尺度列表。",
+      "output_spec": "dict state：values、marks、seasonal、trends、mask_means、mask_stdev、batch_size、task_name。forecast 的非 CI seasonal/trends 为 [B,L_i,N]；CI values 为 [B*N,L_i,1]；anomaly/imputation 的 CI values 同样为 [B*N,L_i,1]。",
+      "weight_mapping": {
+        "normalize_layers.{i}.affine_weight": "原 Model.normalize_layers.{i}.affine_weight",
+        "normalize_layers.{i}.affine_bias": "原 Model.normalize_layers.{i}.affine_bias"
+      },
+      "adapter_notes": [
+        "channel-independent 的 [B,L_i,N] 到 [B*N,L_i,1] 重排发生在此槽位。",
+        "forecast 非 channel-independent 的输入趋势在此槽位预分解并保存，作为预测残差支路。",
+        "imputation 使用 mask 动态均值和标准差，不使用 Normalize；classification 不执行 Normalize。",
+        "denormalize 回调绑定 normalize_layers[0] 的运行时统计量，供 postprocessing 使用。"
+      ],
+      "rationale": "该槽位完整承载多尺度构造、任务条件归一化、维度重排以及 forecast 所需的季节/趋势预分解，不引入额外网络结构。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "每个尺度映射到 d_model",
+      "files": [
+        "timemixer_components/embedding_tokenization.py"
+      ],
+      "source_location": "Embed.py: TokenEmbedding, TemporalEmbedding, TimeFeatureEmbedding, DataEmbedding_wo_pos; TimeMixer.py: Model.forecast, Model.classification, Model.anomaly_detection, Model.imputation",
+      "input_spec": "preprocessing.state。forecast 使用 CI values 或非 CI seasonal values，并可选使用对应尺度 marks；anomaly、imputation、classification 使用 values，且不注入时间标记。",
+      "output_spec": "多尺度嵌入列表；每项为 [B,L_i,d_model] 或 channel-independent 下的 [B*N,L_i,d_model]。",
+      "weight_mapping": {
+        "enc_embedding.value_embedding.tokenConv.weight": "原 Model.enc_embedding.value_embedding.tokenConv.weight",
+        "enc_embedding.temporal_embedding.hour_embed.weight": "原 Model.enc_embedding.temporal_embedding.hour_embed.weight 或固定嵌入对应参数",
+        "enc_embedding.temporal_embedding.weekday_embed.weight": "原 Model.enc_embedding.temporal_embedding.weekday_embed.weight 或固定嵌入对应参数",
+        "enc_embedding.temporal_embedding.day_embed.weight": "原 Model.enc_embedding.temporal_embedding.day_embed.weight 或固定嵌入对应参数",
+        "enc_embedding.temporal_embedding.month_embed.weight": "原 Model.enc_embedding.temporal_embedding.month_embed.weight 或固定嵌入对应参数",
+        "enc_embedding.temporal_embedding.minute_embed.weight": "仅 freq=t 时存在的原 Model.enc_embedding.temporal_embedding.minute_embed.weight",
+        "enc_embedding.temporal_embedding.embed.weight": "embed=timeF 时的原 Model.enc_embedding.temporal_embedding.embed.weight"
+      },
+      "adapter_notes": [
+        "DataEmbedding_wo_pos 的原始 forward 不调用 position_embedding，因此这里也不注入绝对位置编码。",
+        "fixed 时间嵌入的权重是冻结参数；timeF 使用无 bias 的线性层。",
+        "classification、anomaly_detection 和 imputation 的原始路径以 x_mark=None 调用 embedding。"
+      ],
+      "rationale": "使用圆形填充的核大小 3 卷积进行 tokenization，并仅在原始 forward 提供标记时加入时间特征。"
+    },
+    {
+      "name": "encoder",
+      "class_name": "Encoder",
+      "dimension": "跨 L_i 传播，在 d_model 特征空间分解并混合季节项和趋势项",
+      "files": [
+        "timemixer_components/encoder.py",
+        "timemixer_components/common.py"
+      ],
+      "source_location": "TimeMixer.py: PastDecomposableMixing, DFT_series_decomp, MultiScaleSeasonMixing, MultiScaleTrendMixing, Model.pdm_blocks; Autoformer_EncDec.py: series_decomp",
+      "input_spec": "多尺度嵌入列表，每项 [B,L_i,d_model] 或 [B*N,L_i,d_model]。",
+      "output_spec": "同层级、同 batch 语义的多尺度编码列表，每项 [B,L_i,d_model] 或 [B*N,L_i,d_model]。",
+      "weight_mapping": {
+        "pdm_blocks.{i}.cross_layer.0.weight": "原 Model.pdm_blocks.{i}.cross_layer.0.weight",
+        "pdm_blocks.{i}.cross_layer.0.bias": "原 Model.pdm_blocks.{i}.cross_layer.0.bias",
+        "pdm_blocks.{i}.cross_layer.2.weight": "原 Model.pdm_blocks.{i}.cross_layer.2.weight",
+        "pdm_blocks.{i}.cross_layer.2.bias": "原 Model.pdm_blocks.{i}.cross_layer.2.bias",
+        "pdm_blocks.{i}.out_cross_layer.0.weight": "原 Model.pdm_blocks.{i}.out_cross_layer.0.weight",
+        "pdm_blocks.{i}.out_cross_layer.0.bias": "原 Model.pdm_blocks.{i}.out_cross_layer.0.bias",
+        "pdm_blocks.{i}.out_cross_layer.2.weight": "原 Model.pdm_blocks.{i}.out_cross_layer.2.weight",
+        "pdm_blocks.{i}.out_cross_layer.2.bias": "原 Model.pdm_blocks.{i}.out_cross_layer.2.bias",
+        "pdm_blocks.{i}.mixing_multi_scale_season.down_sampling_layers.{i}.0.weight": "原 Model.pdm_blocks.{i}.mixing_multi_scale_season.down_sampling_layers.{i}.0.weight",
+        "pdm_blocks.{i}.mixing_multi_scale_season.down_sampling_layers.{i}.0.bias": "原 Model.pdm_blocks.{i}.mixing_multi_scale_season.down_sampling_layers.{i}.0.bias",
+        "pdm_blocks.{i}.mixing_multi_scale_season.down_sampling_layers.{i}.2.weight": "原 Model.pdm_blocks.{i}.mixing_multi_scale_season.down_sampling_layers.{i}.2.weight",
+        "pdm_blocks.{i}.mixing_multi_scale_season.down_sampling_layers.{i}.2.bias": "原 Model.pdm_blocks.{i}.mixing_multi_scale_season.down_sampling_layers.{i}.2.bias",
+        "pdm_blocks.{i}.mixing_multi_scale_trend.up_sampling_layers.{i}.0.weight": "原 Model.pdm_blocks.{i}.mixing_multi_scale_trend.up_sampling_layers.{i}.weight",
+        "pdm_blocks.{i}.mixing_multi_scale_trend.up_sampling_layers.{i}.0.bias": "原 Model.pdm_blocks.{i}.mixing_multi_scale_trend.up_sampling_layers.{i}.bias",
+        "pdm_blocks.{i}.mixing_multi_scale_trend.up_sampling_layers.{i}.2.weight": "原 Model.pdm_blocks.{i}.mixing_multi_scale_trend.up_sampling_layers.{i}.2.weight",
+        "pdm_blocks.{i}.mixing_multi_scale_trend.up_sampling_layers.{i}.2.bias": "原 Model.pdm_blocks.{i}.mixing_multi_scale_trend.up_sampling_layers.{i}.2.bias"
+      },
+      "adapter_notes": [
+        "季节分支按细到粗 bottom-up 传播，趋势分支按粗到细 top-down 传播。",
+        "非 CI 在分解后由 cross_layer 混合 d_model 通道；CI 合并季节和趋势后走 ori + out_cross_layer(out) 残差。",
+        "分解方法严格由 decomp_method 选择 moving_avg 或 dft_decomp。",
+        "编码器不会使用注释中提及的 CrissCrossAttention。"
+      ],
+      "rationale": "该槽位保持 PastDecomposableMixing 的原始堆叠方式以及季节、趋势双分支传播语义。"
+    },
+    {
+      "name": "decoder",
+      "class_name": "Decoder",
+      "dimension": "无",
+      "files": [
+        "timemixer_components/decoder.py"
+      ],
+      "source_location": "无对应源码；TimeMixer.py 中不存在独立 decoder block",
+      "input_spec": "任意张量 x。",
+      "output_spec": "与输入完全相同的张量 x；对象无参数、无 buffer。",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "这是真实 no-op 透传实现，不包含伪造参数。",
+        "future_multi_mixing 在源码中属于预测与后处理路径，因此被放入 postprocessing，而非 decoder。"
+      ],
+      "rationale": "保留要求的固定槽位，同时明确 TIMEMIXER 不存在未来 latent 解码阶段。"
+    },
+    {
+      "name": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "forecast 为 [B,pred_len,c_out]；classification 为 [B,num_class]；imputation/anomaly_detection 为 [B,L,c_out]",
+      "files": [
+        "timemixer_components/postprocessing.py"
+      ],
+      "source_location": "TimeMixer.py: Model.future_multi_mixing, Model.out_projection, Model.forecast, Model.classification, Model.anomaly_detection, Model.imputation; StandardNorm.py: Normalize._denormalize",
+      "input_spec": "encoder 输出列表及 preprocessing.state；forecast/anomaly_detection 还需要绑定 preprocessing.normalize_layers[0] 的 denormalize 回调；forecast 非 CI 还需要 state.trends。",
+      "output_spec": "按任务返回 forecast [B,pred_len,c_out]、classification [B,num_class]、imputation/anomaly_detection [B,L,c_out]。",
+      "weight_mapping": {
+        "predict_layers.{i}.weight": "原 Model.predict_layers.{i}.weight",
+        "predict_layers.{i}.bias": "原 Model.predict_layers.{i}.bias",
+        "projection_layer.weight": "原 Model.projection_layer.weight",
+        "projection_layer.bias": "原 Model.projection_layer.bias",
+        "out_res_layers.{i}.weight": "原 Model.out_res_layers.{i}.weight",
+        "out_res_layers.{i}.bias": "原 Model.out_res_layers.{i}.bias",
+        "regression_layers.{i}.weight": "原 Model.regression_layers.{i}.weight",
+        "regression_layers.{i}.bias": "原 Model.regression_layers.{i}.bias",
+        "projection.weight": "classification 路径的原 Model.projection.weight",
+        "projection.bias": "classification 路径的原 Model.projection.bias"
+      },
+      "adapter_notes": [
+        "各尺度预测经 stack(dim=-1).sum(-1) 融合，不是拼接。",
+        "非 CI forecast 的输入趋势经 out_res_layers 和 regression_layers 映射到预测长度后并行相加。",
+        "CI forecast 的 reshape 保留源码约束，通常要求 c_out=N。",
+        "anomaly_detection 和 imputation 的 reshape 保留源码约束，通常要求 c_out=N。",
+        "Normalize 的 affine 参数归属于 preprocessing；postprocessing 仅调用其反归一化方法。"
+      ],
+      "rationale": "统一承载预测头、输出投影、输入残差恢复、多尺度求和、任务输出头和反归一化。"
+    }
+  ],
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L,N]；forecast 可选 x_mark_enc [B,L,M]；imputation 额外 mask [B,L,N]。",
+      "output": "state，包含多尺度 values/marks、forecast 非 CI 的 seasonal/trends，以及 imputation 的 mask_means/mask_stdev。",
+      "adapter_note": "按 down_sampling_method 建立 L_i 层级。CI 将 [B,L_i,N] 重排为 [B*N,L_i,1]。forecast/anomaly 对各尺度调用对应 Normalize；非 CI forecast 在归一化后做 moving-average 预分解；imputation 改为 mask 统计标准化。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "preprocessing.state。",
+      "output": "多尺度嵌入列表 enc_out_list。",
+      "adapter_note": "forecast 非 CI 选择 state.seasonal 作为数值支路，CI 选择 state.values；可选 marks 与 token 表示相加。anomaly/imputation/classification 按原源码以 x_mark=None 嵌入。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "embedding_tokenization 产生的多尺度嵌入列表。",
+      "output": "多尺度编码列表。",
+      "adapter_note": "每个 PastDecomposableMixing 先分解季节/趋势；季节 bottom-up、趋势 top-down，随后相加。非 CI 使用 cross_layer，CI 使用 original + out_cross_layer(out)。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoder 输出的多尺度编码列表。",
+      "output": "与输入完全相同的列表。",
+      "adapter_note": "真实 no-op；这里只验证固定槽位存在，不执行任何解码计算。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "decoder 透传后的编码列表、preprocessing.state；forecast/anomaly_detection 传入 preprocessor.denormalize。",
+      "output": "任务输出张量。",
+      "adapter_note": "分派到 forecast、classification、anomaly_detection 或 imputation 路径。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "forecast：enc_out_list；CI 使用预测头与单通道投影，非 CI 额外使用 state.trends。",
+      "output": "[B,pred_len,c_out]。",
+      "adapter_note": "各尺度先独立映射到 pred_len，再沿新增尺度轴 stack 后 sum；最后用 normalize_layers[0] 反归一化。"
+    },
+    {
+      "order": 7,
+      "component": "postprocessing",
+      "input": "anomaly_detection：enc_out_list[0]；imputation：enc_out_list[0] 和 state.mask_means/mask_stdev。",
+      "output": "anomaly_detection：[B,L,c_out]；imputation：[B,L,c_out]。",
+      "adapter_note": "二者均投影首尺度；anomaly_detection 使用 normalize_layers[0] 反归一化，imputation 使用 mask 统计量恢复。两条路径是并行分支，不互相调用。"
+    },
+    {
+      "order": 8,
+      "component": "postprocessing",
+      "input": "classification：enc_out_list[0] 和 state.original_mark。",
+      "output": "[B,num_class]。",
+      "adapter_note": "依次执行 GELU、dropout、与 original_mark 的 padding mask 相乘、展平和分类线性投影。保留源码的 original_mark.unsqueeze(-1) 广播语义。"
+    }
+  ],
+  "notes": "实现保持 TIMEMIXER 的五个固定槽位，不包含 Autoformer Encoder/Decoder 堆叠，也不包含 CrissCrossAttention 或绝对位置编码注入。源码 classification 路径存在潜在形状约束：output 通常为 [B,L,d_model]，而 original_mark.unsqueeze(-1) 为 [B,L,N,1]，只有 N=d_model 时可直接广播；本实现保留该原始行为而未静默改写。类似地，CI forecast 的 projection 后 reshape 以及 anomaly/imputation 的 c_out reshape 保留源码隐含的 c_out=N 约束。DFT 分解的 top_k 不得大于 rFFT 频率维长度，否则 torch.topk 会按原源码报错。组件之间的 state 是运行时数据契约，不是网络参数；可训练权重均按原 Model.state_dict 命名来源列于 weight_mapping。"
+}

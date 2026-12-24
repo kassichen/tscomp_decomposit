@@ -1,0 +1,264 @@
+{
+  "model_key": "timemixer",
+  "model": "TIMEMIXER",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\timemixer_20261218_173042",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 61,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 56,
+    "mapped_component_tensors": 56,
+    "unmapped_component_tensors": 0
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "多尺度时间长度 L_i≈seq_len/down_sampling_window^i；原始特征维 N，或 channel-independent 折叠后的 B*N×1",
+      "files": [
+        "timemixer_components/preprocessing.py",
+        "timemixer_components/common.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 6,
+        "mapped_params": 6,
+        "declared_entries": 2,
+        "declared_missing": [],
+        "fallback_used": [
+          "normalize_layers.0.affine_weight==normalize_layers.0.affine_weight",
+          "normalize_layers.0.affine_bias==normalize_layers.0.affine_bias",
+          "normalize_layers.1.affine_weight==normalize_layers.1.affine_weight",
+          "normalize_layers.1.affine_bias==normalize_layers.1.affine_bias",
+          "normalize_layers.2.affine_weight==normalize_layers.2.affine_weight",
+          "normalize_layers.2.affine_bias==normalize_layers.2.affine_bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "每个尺度映射到 d_model",
+      "files": [
+        "timemixer_components/embedding_tokenization.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 2,
+        "mapped_params": 2,
+        "declared_entries": 7,
+        "declared_missing": [
+          "enc_embedding.value_embedding.tokenConv.weight<-原 Model.enc_embedding.value_embedding.tokenConv.weight",
+          "enc_embedding.temporal_embedding.hour_embed.weight<-原 Model.enc_embedding.temporal_embedding.hour_embed.weight 或固定嵌入对应参数",
+          "enc_embedding.temporal_embedding.weekday_embed.weight<-原 Model.enc_embedding.temporal_embedding.weekday_embed.weight 或固定嵌入对应参数",
+          "enc_embedding.temporal_embedding.day_embed.weight<-原 Model.enc_embedding.temporal_embedding.day_embed.weight 或固定嵌入对应参数",
+          "enc_embedding.temporal_embedding.month_embed.weight<-原 Model.enc_embedding.temporal_embedding.month_embed.weight 或固定嵌入对应参数",
+          "enc_embedding.temporal_embedding.minute_embed.weight<-仅 freq=t 时存在的原 Model.enc_embedding.temporal_embedding.minute_embed.weight",
+          "enc_embedding.temporal_embedding.embed.weight<-embed=timeF 时的原 Model.enc_embedding.temporal_embedding.embed.weight"
+        ],
+        "fallback_used": [
+          "enc_embedding.value_embedding.tokenConv.weight==enc_embedding.value_embedding.tokenConv.weight",
+          "enc_embedding.temporal_embedding.embed.weight==enc_embedding.temporal_embedding.embed.weight"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "Encoder",
+      "dimension": "跨 L_i 传播，在 d_model 特征空间分解并混合季节项和趋势项",
+      "files": [
+        "timemixer_components/encoder.py",
+        "timemixer_components/common.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 40,
+        "mapped_params": 40,
+        "declared_entries": 16,
+        "declared_missing": [],
+        "fallback_used": [
+          "pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.0.0.weight==pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.0.0.weight",
+          "pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.0.0.bias==pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.0.0.bias",
+          "pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.0.2.weight==pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.0.2.weight",
+          "pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.0.2.bias==pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.0.2.bias",
+          "pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.1.0.weight==pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.1.0.weight",
+          "pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.1.0.bias==pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.1.0.bias",
+          "pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.1.2.weight==pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.1.2.weight",
+          "pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.1.2.bias==pdm_blocks.0.mixing_multi_scale_season.down_sampling_layers.1.2.bias",
+          "pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.0.0.weight==pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.0.0.weight",
+          "pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.0.0.bias==pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.0.0.bias",
+          "pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.0.2.weight==pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.0.2.weight",
+          "pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.0.2.bias==pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.0.2.bias",
+          "pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.1.0.weight==pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.1.0.weight",
+          "pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.1.0.bias==pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.1.0.bias",
+          "pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.1.2.weight==pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.1.2.weight",
+          "pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.1.2.bias==pdm_blocks.0.mixing_multi_scale_trend.up_sampling_layers.1.2.bias",
+          "pdm_blocks.0.out_cross_layer.0.weight==pdm_blocks.0.out_cross_layer.0.weight",
+          "pdm_blocks.0.out_cross_layer.0.bias==pdm_blocks.0.out_cross_layer.0.bias",
+          "pdm_blocks.0.out_cross_layer.2.weight==pdm_blocks.0.out_cross_layer.2.weight",
+          "pdm_blocks.0.out_cross_layer.2.bias==pdm_blocks.0.out_cross_layer.2.bias",
+          "pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.0.0.weight==pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.0.0.weight",
+          "pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.0.0.bias==pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.0.0.bias",
+          "pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.0.2.weight==pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.0.2.weight",
+          "pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.0.2.bias==pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.0.2.bias",
+          "pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.1.0.weight==pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.1.0.weight",
+          "pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.1.0.bias==pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.1.0.bias",
+          "pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.1.2.weight==pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.1.2.weight",
+          "pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.1.2.bias==pdm_blocks.1.mixing_multi_scale_season.down_sampling_layers.1.2.bias",
+          "pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.0.0.weight==pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.0.0.weight",
+          "pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.0.0.bias==pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.0.0.bias",
+          "pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.0.2.weight==pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.0.2.weight",
+          "pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.0.2.bias==pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.0.2.bias",
+          "pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.1.0.weight==pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.1.0.weight",
+          "pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.1.0.bias==pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.1.0.bias",
+          "pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.1.2.weight==pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.1.2.weight",
+          "pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.1.2.bias==pdm_blocks.1.mixing_multi_scale_trend.up_sampling_layers.1.2.bias",
+          "pdm_blocks.1.out_cross_layer.0.weight==pdm_blocks.1.out_cross_layer.0.weight",
+          "pdm_blocks.1.out_cross_layer.0.bias==pdm_blocks.1.out_cross_layer.0.bias",
+          "pdm_blocks.1.out_cross_layer.2.weight==pdm_blocks.1.out_cross_layer.2.weight",
+          "pdm_blocks.1.out_cross_layer.2.bias==pdm_blocks.1.out_cross_layer.2.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "Decoder",
+      "dimension": "无",
+      "files": [
+        "timemixer_components/decoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "forecast 为 [B,pred_len,c_out]；classification 为 [B,num_class]；imputation/anomaly_detection 为 [B,L,c_out]",
+      "files": [
+        "timemixer_components/postprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 8,
+        "mapped_params": 8,
+        "declared_entries": 10,
+        "declared_missing": [
+          "projection_layer.weight<-原 Model.projection_layer.weight",
+          "projection_layer.bias<-原 Model.projection_layer.bias",
+          "projection.weight<-classification 路径的原 Model.projection.weight",
+          "projection.bias<-classification 路径的原 Model.projection.bias"
+        ],
+        "fallback_used": [
+          "predict_layers.0.weight==predict_layers.0.weight",
+          "predict_layers.0.bias==predict_layers.0.bias",
+          "predict_layers.1.weight==predict_layers.1.weight",
+          "predict_layers.1.bias==predict_layers.1.bias",
+          "predict_layers.2.weight==predict_layers.2.weight",
+          "predict_layers.2.bias==predict_layers.2.bias",
+          "projection_layer.weight==projection_layer.weight",
+          "projection_layer.bias==projection_layer.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L,N]；forecast 可选 x_mark_enc [B,L,M]；imputation 额外 mask [B,L,N]。",
+      "output": "state，包含多尺度 values/marks、forecast 非 CI 的 seasonal/trends，以及 imputation 的 mask_means/mask_stdev。",
+      "adapter_note": "按 down_sampling_method 建立 L_i 层级。CI 将 [B,L_i,N] 重排为 [B*N,L_i,1]。forecast/anomaly 对各尺度调用对应 Normalize；非 CI forecast 在归一化后做 moving-average 预分解；imputation 改为 mask 统计标准化。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "preprocessing.state。",
+      "output": "多尺度嵌入列表 enc_out_list。",
+      "adapter_note": "forecast 非 CI 选择 state.seasonal 作为数值支路，CI 选择 state.values；可选 marks 与 token 表示相加。anomaly/imputation/classification 按原源码以 x_mark=None 嵌入。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "embedding_tokenization 产生的多尺度嵌入列表。",
+      "output": "多尺度编码列表。",
+      "adapter_note": "每个 PastDecomposableMixing 先分解季节/趋势；季节 bottom-up、趋势 top-down，随后相加。非 CI 使用 cross_layer，CI 使用 original + out_cross_layer(out)。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoder 输出的多尺度编码列表。",
+      "output": "与输入完全相同的列表。",
+      "adapter_note": "真实 no-op；这里只验证固定槽位存在，不执行任何解码计算。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "decoder 透传后的编码列表、preprocessing.state；forecast/anomaly_detection 传入 preprocessor.denormalize。",
+      "output": "任务输出张量。",
+      "adapter_note": "分派到 forecast、classification、anomaly_detection 或 imputation 路径。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "forecast：enc_out_list；CI 使用预测头与单通道投影，非 CI 额外使用 state.trends。",
+      "output": "[B,pred_len,c_out]。",
+      "adapter_note": "各尺度先独立映射到 pred_len，再沿新增尺度轴 stack 后 sum；最后用 normalize_layers[0] 反归一化。"
+    },
+    {
+      "order": 7,
+      "component": "postprocessing",
+      "input": "anomaly_detection：enc_out_list[0]；imputation：enc_out_list[0] 和 state.mask_means/mask_stdev。",
+      "output": "anomaly_detection：[B,L,c_out]；imputation：[B,L,c_out]。",
+      "adapter_note": "二者均投影首尺度；anomaly_detection 使用 normalize_layers[0] 反归一化，imputation 使用 mask 统计量恢复。两条路径是并行分支，不互相调用。"
+    },
+    {
+      "order": 8,
+      "component": "postprocessing",
+      "input": "classification：enc_out_list[0] 和 state.original_mark。",
+      "output": "[B,num_class]。",
+      "adapter_note": "依次执行 GELU、dropout、与 original_mark 的 padding mask 相乘、展平和分类线性投影。保留源码的 original_mark.unsqueeze(-1) 广播语义。"
+    }
+  ],
+  "notes": "实现保持 TIMEMIXER 的五个固定槽位，不包含 Autoformer Encoder/Decoder 堆叠，也不包含 CrissCrossAttention 或绝对位置编码注入。源码 classification 路径存在潜在形状约束：output 通常为 [B,L,d_model]，而 original_mark.unsqueeze(-1) 为 [B,L,N,1]，只有 N=d_model 时可直接广播；本实现保留该原始行为而未静默改写。类似地，CI forecast 的 projection 后 reshape 以及 anomaly/imputation 的 c_out reshape 保留源码隐含的 c_out=N 约束。DFT 分解的 top_k 不得大于 rFFT 频率维长度，否则 torch.topk 会按原源码报错。组件之间的 state 是运行时数据契约，不是网络参数；可训练权重均按原 Model.state_dict 命名来源列于 weight_mapping。"
+}

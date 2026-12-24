@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "逐时间点输入通道投影",
+      "source_location": "DLinearBackbone._build（self.input_proj = nn.Linear(self.d_model, self.enc_in)）；DLinearBackbone.forward（x = self.input_proj(x)）",
+      "description": "在分解和主干计算之前，对每个时间点的最后一个维度执行线性投影，将模型接口维度 d_model 映射到实际时间序列通道数 enc_in。该步骤不是归一化，也不产生序列 token；它是原始时间序列进入 DLinear 内部通道表示的投影。",
+      "stage": "embedding_tokenization",
+      "dimension": "特征维投影：d_model -> enc_in；时间长度保持不变",
+      "input_spec": "x: [B, L, d_model]",
+      "output_spec": "projected_x: [B, L, enc_in]",
+      "confidence": 0.99
+    },
+    {
+      "name": "移动平均序列分解与去趋势残差",
+      "source_location": "MovingAvg.forward；SeriesDecomp.forward；DLinearBackbone.forward（seasonal, trend = self.decomposition(x)）",
+      "description": "沿时间维使用长度为 kernel_size、步长为 1 的平均池化提取趋势，并通过两端复制边界值填充，使默认奇数核下输出长度与输入一致。随后以 residual 接线 seasonal = x - trend，将去趋势后的残差分量与趋势分量分离；源码没有执行归一化或频域变换。",
+      "stage": "preprocessing",
+      "dimension": "时间维平滑分解：B, L, enc_in -> seasonal[B,L,enc_in] 与 trend[B,L,enc_in]",
+      "input_spec": "projected_x: [B, L, enc_in]",
+      "output_spec": "seasonal: [B, L, enc_in]；trend: [B, L, enc_in]；其中 seasonal = projected_x - trend",
+      "confidence": 0.99
+    },
+    {
+      "name": "季节与趋势双分支时间线性投影",
+      "source_location": "DLinearBackbone._build（Linear_Seasonal、Linear_Trend）；DLinearBackbone.forward（季节/趋势分支线性投影）",
+      "description": "将季节分量和趋势分量分别沿通道维转置为 [B,C,L]，再使用时间维线性层从 seq_len 映射到 pred_len。individual=False 时，两类线性层在通道之间共享权重；individual=True 时，每个通道分别拥有季节和趋势线性层。该阶段是 DLinear 的主要预测计算骨干，源码没有独立的 Transformer、卷积或注意力 Encoder。",
+      "stage": "encoder",
+      "dimension": "时间维线性映射：L=seq_len -> pred_len；输入/输出通道数为 enc_in",
+      "input_spec": "seasonal: [B, L, enc_in]；trend: [B, L, enc_in]",
+      "output_spec": "seasonal_output: [B, enc_in, pred_len]；trend_output: [B, enc_in, pred_len]",
+      "confidence": 0.98
+    },
+    {
+      "name": "显式解码器",
+      "source_location": "DLinearBackbone.forward（完整前向计算）",
+      "description": "源码不存在显式解码阶段。两个线性分支直接生成 pred_len 长度的预测，并通过相加完成输出组合；不存在自回归解码、迭代解码或条件生成过程，因此该槽位为 no_op。",
+      "stage": "decoder",
+      "dimension": "no_op",
+      "input_spec": "无显式 decoder 输入",
+      "output_spec": "无显式 decoder 输出",
+      "confidence": 0.99
+    },
+    {
+      "name": "季节趋势预测求和与输出布局恢复",
+      "source_location": "DLinearBackbone.forward（output = seasonal_output + trend_output；output = output.permute(0, 2, 1)）",
+      "description": "对季节分支和趋势分支的预测进行逐元素相加，保留两个分支的加性组合接线；随后把 [B,C,pred_len] 重排为接口所需的 [B,pred_len,C]。源码没有反归一化、趋势再次叠加、输出裁剪或平滑后处理。",
+      "stage": "postprocessing",
+      "dimension": "分支求和：[B,enc_in,pred_len]；布局重排：[B,enc_in,pred_len] -> [B,pred_len,enc_in]",
+      "input_spec": "seasonal_output: [B, enc_in, pred_len]；trend_output: [B, enc_in, pred_len]",
+      "output_spec": "output: [B, pred_len, enc_in]",
+      "confidence": 0.99
+    }
+  ],
+  "forward_walkthrough": "1. 接收输入 x，shape 为 [B,L,d_model]，attn_mask、tau、delta 均未使用。2. 执行 input_proj，对每个时间点将特征维从 d_model 线性投影到 enc_in，得到 projected_x，shape 为 [B,L,enc_in]。3. decomposition 对 projected_x 的时间维进行移动平均平滑，得到 trend，shape 为 [B,L,enc_in]；以跨槽位残差接线 seasonal = projected_x - trend，得到 seasonal，shape 为 [B,L,enc_in]。4. 将 seasonal 和 trend 从 [B,L,enc_in] 置换为 [B,enc_in,L]。5. 季节分量进入 Linear_Seasonal，趋势分量进入 Linear_Trend；每个分支沿时间维从 seq_len 映射到 pred_len，得到 seasonal_output 和 trend_output，shape 均为 [B,enc_in,pred_len]。individual=False 时线性权重跨通道共享，individual=True 时逐通道使用独立权重。6. 不存在显式 decoder，预测由两个线性分支直接产生。7. 后处理将 seasonal_output 与 trend_output 逐元素相加，并从 [B,enc_in,pred_len] 重排为 [B,pred_len,enc_in]；最终返回 (output, None)，其中 None 表示没有注意力权重。",
+  "summary": "DLinear 实际实现的粗粒度数据流为：通道投影 → 移动平均趋势/季节分解 → 季节与趋势双时间线性分支 → 加法融合与输出重排。输入阶段没有归一化或频域预处理；唯一显式分解是移动平均去趋势。其主要计算是共享或逐通道的时间线性预测层，不存在注意力或独立 Encoder，也完全不存在显式 Decoder，因此 decoder 槽位记为 no_op。跨分支关键接线包括 seasonal = projected_x - trend，以及最终 output = seasonal_output + trend_output。"
+}

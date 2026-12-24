@@ -1,0 +1,386 @@
+{
+  "model_key": "timesnet",
+  "model": "TIMESNET",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\timesnet_20261218_173028",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 57,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 57,
+    "mapped_component_tensors": 57,
+    "unmapped_component_tensors": 0
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "按 batch 和变量沿时间维归一化",
+      "files": [
+        "preprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 1,
+        "declared_missing": [
+          "preprocessing<-无；该组件只有 detach 的样本级统计量，不含可学习参数。"
+        ],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "变量观测映射到 d_model，并融合位置和时间信息；预测分支把时间长度从 seq_len 扩展为 seq_len+pred_len",
+      "files": [
+        "embedding_tokenization.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 5,
+        "mapped_params": 5,
+        "declared_entries": 5,
+        "declared_missing": [
+          "enc_embedding.value_embedding.tokenConv.weight<-embedding_tokenization.data_embedding.value_embedding.token_conv.weight",
+          "enc_embedding.position_embedding.pe<-embedding_tokenization.data_embedding.position_embedding.pe；非参数固定缓冲区",
+          "enc_embedding.temporal_embedding.*<-embedding_tokenization.data_embedding.temporal_embedding.*；FixedEmbedding 的 emb.weight 为冻结参数，timeF 的 embed.weight 为可学习参数",
+          "predict_linear.weight<-embedding_tokenization.predict_linear.weight",
+          "predict_linear.bias<-embedding_tokenization.predict_linear.bias"
+        ],
+        "fallback_used": [
+          "data_embedding.value_embedding.token_conv.weight~=enc_embedding.value_embedding.tokenConv.weight",
+          "data_embedding.position_embedding.pe~=enc_embedding.position_embedding.pe",
+          "data_embedding.temporal_embedding.embed.weight~=enc_embedding.temporal_embedding.embed.weight",
+          "predict_linear.weight==predict_linear.weight",
+          "predict_linear.bias==predict_linear.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "Encoder",
+      "dimension": "时间维展开为周期网格维，并在 d_model、d_ff、d_model 之间变换",
+      "files": [
+        "encoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 50,
+        "mapped_params": 50,
+        "declared_entries": 6,
+        "declared_missing": [
+          "model.<i>.conv.0.kernels.<j>.weight<-encoder.blocks.<i>.conv.0.kernels.<j>.weight",
+          "model.<i>.conv.0.kernels.<j>.bias<-encoder.blocks.<i>.conv.0.kernels.<j>.bias",
+          "model.<i>.conv.2.kernels.<j>.weight<-encoder.blocks.<i>.conv.2.kernels.<j>.weight",
+          "model.<i>.conv.2.kernels.<j>.bias<-encoder.blocks.<i>.conv.2.kernels.<j>.bias",
+          "layer_norm.weight<-encoder.layer_norm.weight",
+          "layer_norm.bias<-encoder.layer_norm.bias"
+        ],
+        "fallback_used": [
+          "blocks.0.conv.0.kernels.0.weight~=model.0.conv.0.kernels.0.weight",
+          "blocks.0.conv.0.kernels.0.bias~=model.0.conv.0.kernels.0.bias",
+          "blocks.0.conv.0.kernels.1.weight~=model.0.conv.0.kernels.1.weight",
+          "blocks.0.conv.0.kernels.1.bias~=model.0.conv.0.kernels.1.bias",
+          "blocks.0.conv.0.kernels.2.weight~=model.0.conv.0.kernels.2.weight",
+          "blocks.0.conv.0.kernels.2.bias~=model.0.conv.0.kernels.2.bias",
+          "blocks.0.conv.0.kernels.3.weight~=model.0.conv.0.kernels.3.weight",
+          "blocks.0.conv.0.kernels.3.bias~=model.0.conv.0.kernels.3.bias",
+          "blocks.0.conv.0.kernels.4.weight~=model.0.conv.0.kernels.4.weight",
+          "blocks.0.conv.0.kernels.4.bias~=model.0.conv.0.kernels.4.bias",
+          "blocks.0.conv.0.kernels.5.weight~=model.0.conv.0.kernels.5.weight",
+          "blocks.0.conv.0.kernels.5.bias~=model.0.conv.0.kernels.5.bias",
+          "blocks.0.conv.2.kernels.0.weight~=model.0.conv.2.kernels.0.weight",
+          "blocks.0.conv.2.kernels.0.bias~=model.0.conv.2.kernels.0.bias",
+          "blocks.0.conv.2.kernels.1.weight~=model.0.conv.2.kernels.1.weight",
+          "blocks.0.conv.2.kernels.1.bias~=model.0.conv.2.kernels.1.bias",
+          "blocks.0.conv.2.kernels.2.weight~=model.0.conv.2.kernels.2.weight",
+          "blocks.0.conv.2.kernels.2.bias~=model.0.conv.2.kernels.2.bias",
+          "blocks.0.conv.2.kernels.3.weight~=model.0.conv.2.kernels.3.weight",
+          "blocks.0.conv.2.kernels.3.bias~=model.0.conv.2.kernels.3.bias",
+          "blocks.0.conv.2.kernels.4.weight~=model.0.conv.2.kernels.4.weight",
+          "blocks.0.conv.2.kernels.4.bias~=model.0.conv.2.kernels.4.bias",
+          "blocks.0.conv.2.kernels.5.weight~=model.0.conv.2.kernels.5.weight",
+          "blocks.0.conv.2.kernels.5.bias~=model.0.conv.2.kernels.5.bias",
+          "blocks.1.conv.0.kernels.0.weight~=model.1.conv.0.kernels.0.weight",
+          "blocks.1.conv.0.kernels.0.bias~=model.1.conv.0.kernels.0.bias",
+          "blocks.1.conv.0.kernels.1.weight~=model.1.conv.0.kernels.1.weight",
+          "blocks.1.conv.0.kernels.1.bias~=model.1.conv.0.kernels.1.bias",
+          "blocks.1.conv.0.kernels.2.weight~=model.1.conv.0.kernels.2.weight",
+          "blocks.1.conv.0.kernels.2.bias~=model.1.conv.0.kernels.2.bias",
+          "blocks.1.conv.0.kernels.3.weight~=model.1.conv.0.kernels.3.weight",
+          "blocks.1.conv.0.kernels.3.bias~=model.1.conv.0.kernels.3.bias",
+          "blocks.1.conv.0.kernels.4.weight~=model.1.conv.0.kernels.4.weight",
+          "blocks.1.conv.0.kernels.4.bias~=model.1.conv.0.kernels.4.bias",
+          "blocks.1.conv.0.kernels.5.weight~=model.1.conv.0.kernels.5.weight",
+          "blocks.1.conv.0.kernels.5.bias~=model.1.conv.0.kernels.5.bias",
+          "blocks.1.conv.2.kernels.0.weight~=model.1.conv.2.kernels.0.weight",
+          "blocks.1.conv.2.kernels.0.bias~=model.1.conv.2.kernels.0.bias",
+          "blocks.1.conv.2.kernels.1.weight~=model.1.conv.2.kernels.1.weight",
+          "blocks.1.conv.2.kernels.1.bias~=model.1.conv.2.kernels.1.bias",
+          "blocks.1.conv.2.kernels.2.weight~=model.1.conv.2.kernels.2.weight",
+          "blocks.1.conv.2.kernels.2.bias~=model.1.conv.2.kernels.2.bias",
+          "blocks.1.conv.2.kernels.3.weight~=model.1.conv.2.kernels.3.weight",
+          "blocks.1.conv.2.kernels.3.bias~=model.1.conv.2.kernels.3.bias",
+          "blocks.1.conv.2.kernels.4.weight~=model.1.conv.2.kernels.4.weight",
+          "blocks.1.conv.2.kernels.4.bias~=model.1.conv.2.kernels.4.bias",
+          "blocks.1.conv.2.kernels.5.weight~=model.1.conv.2.kernels.5.weight",
+          "blocks.1.conv.2.kernels.5.bias~=model.1.conv.2.kernels.5.bias",
+          "layer_norm.weight==layer_norm.weight",
+          "layer_norm.bias==layer_norm.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "Decoder",
+      "dimension": "N/A",
+      "files": [
+        "decoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "d_model 投影至 c_out；分类分支将 L*d_model 展平后映射至 num_class",
+      "files": [
+        "postprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 2,
+        "mapped_params": 2,
+        "declared_entries": 2,
+        "declared_missing": [
+          "projection.weight<-postprocessing.projection.weight；数值任务的形状为 [c_out,d_model]，分类为 [num_class,d_model*seq_len]",
+          "projection.bias<-postprocessing.projection.bias"
+        ],
+        "fallback_used": [
+          "projection.weight==projection.weight",
+          "projection.bias==projection.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "预测：x_enc [B,seq_len,N]、x_mark_enc 可选。",
+      "output": "normalized_x [B,seq_len,N]、means [B,1,N]、stdev [B,1,N]。",
+      "adapter_note": "按变量沿时间维计算均值和总体标准差。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "normalized_x [B,seq_len,N]、x_mark_enc [B,seq_len,M]。",
+      "output": "expanded_tokens [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "先做值、位置和时间嵌入相加，再沿时间维应用 predict_linear。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "expanded_tokens [B,seq_len+pred_len,d_model]。",
+      "output": "encoded [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "串联 e_layers 个 TimesBlock；周期分支并联聚合后进行块内残差相加，每层输出再接 LayerNorm。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded [B,seq_len+pred_len,d_model]。",
+      "output": "encoded [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "真实恒等 no_op；x_dec 和 x_mark_dec 不被消费。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded、means、stdev。",
+      "output": "[B,pred_len,c_out]。",
+      "adapter_note": "Linear 投影、反归一化，然后裁剪最后 pred_len 个时间步。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "短预测：x_enc [B,seq_len,N]、x_mark_enc 可选。",
+      "output": "normalized_x [B,seq_len,N]、means [B,1,N]、stdev [B,1,N]。",
+      "adapter_note": "与长期预测相同。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "normalized_x [B,seq_len,N]、x_mark_enc [B,seq_len,M]。",
+      "output": "expanded_tokens [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "预测长度扩展。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "expanded_tokens。",
+      "output": "encoded [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "FFT 周期分支、Inception 并联分支、周期聚合和残差。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded。",
+      "output": "encoded。",
+      "adapter_note": "恒等 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded、means、stdev。",
+      "output": "[B,pred_len,c_out]。",
+      "adapter_note": "投影、反归一化和末端预测裁剪。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "插补：x_enc [B,L,N]、mask [B,L,N]。",
+      "output": "normalized_x [B,L,N]、means [B,1,N]、stdev [B,1,N]。",
+      "adapter_note": "均值和方差由 mask 有效位置数参与计算；无效位置随后清零。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "normalized_x [B,L,N]、x_mark_enc [B,L,M]。",
+      "output": "tokens [B,L,d_model]。",
+      "adapter_note": "不执行预测长度扩展。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "tokens [B,L,d_model]。",
+      "output": "encoded [B,L,d_model]。",
+      "adapter_note": "TimesBlock 的固定目标长度为 seq_len+pred_len；正常插补配置应满足 L=seq_len+pred_len。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded。",
+      "output": "encoded。",
+      "adapter_note": "恒等 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded、means、stdev。",
+      "output": "[B,L,c_out]。",
+      "adapter_note": "Linear 投影后反归一化；统计量按实际 L 重复。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "异常检测：x_enc [B,L,N]。",
+      "output": "normalized_x [B,L,N]、means [B,1,N]、stdev [B,1,N]。",
+      "adapter_note": "按变量沿时间维归一化。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "normalized_x [B,L,N]、x_mark_enc=None。",
+      "output": "tokens [B,L,d_model]。",
+      "adapter_note": "异常检测不消费时间标记。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "tokens [B,L,d_model]。",
+      "output": "encoded [B,L,d_model]。",
+      "adapter_note": "TimesBlock 的固定目标长度为 seq_len+pred_len；正常异常检测配置应满足 L=seq_len+pred_len。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded。",
+      "output": "encoded。",
+      "adapter_note": "恒等 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded、means、stdev。",
+      "output": "[B,L,c_out]。",
+      "adapter_note": "Linear 投影后反归一化；统计量按实际 L 重复。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "分类：x_enc [B,seq_len,N]。",
+      "output": "原始 x_enc、means=None、stdev=None。",
+      "adapter_note": "分类分支显式绕过归一化。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "原始 x_enc [B,seq_len,N]、x_mark=None。",
+      "output": "tokens [B,seq_len,d_model]。",
+      "adapter_note": "按原源码，分类 DataEmbedding 不使用 x_mark_enc；标记留到 postprocessing 清零 padding embedding。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "tokens [B,seq_len,d_model]。",
+      "output": "encoded [B,seq_len,d_model]。",
+      "adapter_note": "TimesBlock 的固定目标长度为 seq_len+pred_len；正常分类配置应满足 seq_len=seq_len+pred_len，即 pred_len=0，或由调用配置保持该源码约束。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded。",
+      "output": "encoded。",
+      "adapter_note": "恒等 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded [B,seq_len,d_model]、x_mark_enc [B,seq_len,1]。",
+      "output": "[B,num_class]。",
+      "adapter_note": "GELU、dropout、padding 清零、展平后执行分类 Linear。"
+    }
+  ],
+  "notes": "实现保留 TIMESNET 的五个固定槽位，不将 FFT、Inception 分支、投影头等继续拆成额外槽位。原模型不支持自回归解码，因此 decoder 为真实恒等 no_op。timesnet_assembled.py 提供 remap_original_state_dict 和 load_original_state_dict，用于从原始 Model.state_dict 恢复到新槽位路径。需要注意：源码的 TimesBlock 始终按 seq_len+pred_len 作为卷积目标长度，因此插补、异常检测和分类的输入长度需要遵循原配置约束；否则应在调用前调整任务配置，而不能仅靠槽位内部重排改变其语义。分类 embedding 明确忽略 x_mark_enc，与原源码一致。数值任务的反归一化要求 c_out=N；源码通常如此配置。所有槽位均覆盖长期预测、短预测、插补、异常检测和分类的实际 forward 分支。"
+}

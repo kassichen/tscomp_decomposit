@@ -1,0 +1,184 @@
+{
+  "model_key": "dlinear",
+  "model": "DLINEAR",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\dlinear_20261218_172702",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 6,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 6,
+    "mapped_component_tensors": 6,
+    "unmapped_component_tensors": 0
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "时间维移动平均分解：[B, L, enc_in] -> seasonal [B, L, enc_in] + trend [B, L, enc_in]",
+      "files": [
+        "preprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "逐时间点特征维投影：d_model -> enc_in；时间长度和批大小不变",
+      "files": [
+        "embedding_tokenization.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 2,
+        "mapped_params": 2,
+        "declared_entries": 2,
+        "declared_missing": [
+          "input_proj.weight<-原 DLinearBackbone.state_dict['input_proj.weight']",
+          "input_proj.bias<-原 DLinearBackbone.state_dict['input_proj.bias']"
+        ],
+        "fallback_used": [
+          "input_proj.weight==input_proj.weight",
+          "input_proj.bias==input_proj.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "Encoder",
+      "dimension": "季节与趋势双分支时间维线性映射：seq_len -> pred_len；输出通道维为 enc_in",
+      "files": [
+        "encoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 4,
+        "mapped_params": 4,
+        "declared_entries": 4,
+        "declared_missing": [
+          "Linear_Seasonal.weight<-individual=False 时映射到原 DLinearBackbone.state_dict['Linear_Seasonal.weight']；individual=True 时按目标 Linear_Seasonal.{channel}.weight 映射到原 state_dict 的同名字典键",
+          "Linear_Seasonal.bias<-individual=False 时映射到原 DLinearBackbone.state_dict['Linear_Seasonal.bias']；individual=True 时按目标 Linear_Seasonal.{channel}.bias 映射到原 state_dict 的同名字典键",
+          "Linear_Trend.weight<-individual=False 时映射到原 DLinearBackbone.state_dict['Linear_Trend.weight']；individual=True 时按目标 Linear_Trend.{channel}.weight 映射到原 state_dict 的同名字典键",
+          "Linear_Trend.bias<-individual=False 时映射到原 DLinearBackbone.state_dict['Linear_Trend.bias']；individual=True 时按目标 Linear_Trend.{channel}.bias 映射到原 state_dict 的同名字典键"
+        ],
+        "fallback_used": [
+          "Linear_Seasonal.weight==Linear_Seasonal.weight",
+          "Linear_Seasonal.bias==Linear_Seasonal.bias",
+          "Linear_Trend.weight==Linear_Trend.weight",
+          "Linear_Trend.bias==Linear_Trend.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "Decoder",
+      "dimension": "no_op",
+      "files": [
+        "decoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "加性融合与布局恢复：[B, enc_in, pred_len] -> [B, pred_len, enc_in]",
+      "files": [
+        "postprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "embedding_tokenization",
+      "input": "x: [B, L, d_model]",
+      "output": "projected_x: [B, L, enc_in]",
+      "adapter_note": "执行 input_proj；attn_mask、tau、delta 被明确忽略。该步骤逐时间点改变特征维，不改变 B 和 L。"
+    },
+    {
+      "order": 2,
+      "component": "preprocessing",
+      "input": "projected_x: [B, L, enc_in]",
+      "output": "(seasonal, trend): seasonal [B, L, enc_in], trend [B, L, enc_in]",
+      "adapter_note": "通过边界复制填充和 AvgPool1d 提取 trend；通过残差接线 seasonal = projected_x - trend 构造季节分量。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "(seasonal, trend): 两个张量均为 [B, L, enc_in]",
+      "output": "(seasonal_output, trend_output): 两个张量均为 [B, enc_in, pred_len]",
+      "adapter_note": "先将 seasonal 和 trend 重排为 [B, enc_in, L]，再沿时间维执行并联的 Linear_Seasonal 与 Linear_Trend。individual=False 使用共享线性层；individual=True 使用逐通道 ModuleList 权重并逐通道赋值输出。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "(seasonal_output, trend_output): 两个张量均为 [B, enc_in, pred_len]",
+      "output": "(seasonal_output, trend_output): 与输入相同",
+      "adapter_note": "真实 no_op 恒等透传；无参数、无重排、无加法，不执行自回归或迭代解码。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "(seasonal_output, trend_output): 两个张量均为 [B, enc_in, pred_len]",
+      "output": "output: [B, pred_len, enc_in]",
+      "adapter_note": "逐元素相加融合两个分支，然后 permute(0, 2, 1) 恢复输出布局。模型级接口最终返回 (output, None)，其中 None 表示无注意力权重。"
+    }
+  ],
+  "notes": "实现严格保留 DLinear 的计算顺序：输入投影、序列分解、季节/趋势并联线性预测、显式 no-op decoder、加性融合与布局恢复。源码默认 individual=False，individual=True 分支也已按原 ModuleList 权重命名和逐通道计算路径完整实现。所有可训练权重均直接对应原 DLinearBackbone.state_dict 键；preprocessing、decoder 和 postprocessing 无训练参数。未加入注意力、位置编码、实例归一化、反归一化、频域变换、输出裁剪、平滑或趋势二次叠加。一个边界注意事项是源码式移动平均仅在奇数 kernel_size 下可靠保持时间长度；偶数 kernel_size 可能导致趋势长度变为 L-1，组件会保留该计算结果并由 encoder 的 seq_len 检查显式报错，而不会补造未存在于源码中的填充或截断操作。"
+}

@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "preprocessing",
+      "source_location": "Informer.py: short_forecast() lines 24-29",
+      "description": "仅 short_term_forecast 任务在主网络计算前对编码器输入做逐样本、逐变量的均值-方差归一化。均值和标准差沿时间维计算并 detach，随后用于编码器输入缩放。该槽位不适用于 long_term_forecast、imputation、anomaly_detection 或 classification；这些路径没有显式归一化、去趋势、分解或频域预处理。",
+      "stage": "preprocessing",
+      "dimension": "按时间维和特征维归一化",
+      "input_spec": "x_enc: [B, L_enc, E]，B 为 batch size，L_enc 为编码输入长度，E 为输入变量数；仅 short_term_forecast 分支使用",
+      "output_spec": "x_enc_normalized: [B, L_enc, E]；同时保留 mean_enc: [B, 1, E] 和 std_enc: [B, 1, E]，用于后续反归一化",
+      "confidence": 0.99
+    },
+    {
+      "name": "embedding_tokenization",
+      "source_location": "Embed.py: TokenEmbedding.forward() lines 28-31; PositionalEmbedding.forward() lines 20-22; TemporalEmbedding.forward() lines 60-71; TimeFeatureEmbedding.forward() lines 81-84; DataEmbedding.forward() lines 98-108",
+      "description": "将原始时间序列转换为 d_model 维 token 表示。TokenEmbedding 使用沿时间维的一维卷积提取每个时间点的变量值表示；PositionalEmbedding 添加固定正弦位置编码；当存在时间标记时，DataEmbedding 还添加离散时间嵌入或线性时间特征投影，最后执行 dropout。编码器和解码器分别拥有独立的 DataEmbedding 实例。",
+      "stage": "embedding_tokenization",
+      "dimension": "原始变量维度映射到 d_model，并沿序列长度保留 token 维",
+      "input_spec": "x: [B, L, C_in]，C_in 通常为 enc_in 或 dec_in；可选 x_mark: [B, L, T]，T 为时间标记特征维。无时间标记时 x_mark=None",
+      "output_spec": "token_representation: [B, L, d_model]；TokenEmbedding 输出经 Conv1d 映射为 [B, L, d_model]，位置编码为 [1, L, d_model]，时间嵌入为 [B, L, d_model]",
+      "confidence": 0.99
+    },
+    {
+      "name": "encoder",
+      "source_location": "Informer.py: Encoder construction lines 27-45; Transformer_EncDec.py: EncoderLayer.forward() lines 29-47, Encoder.forward() lines 51-78; SelfAttention_Family.py: ProbAttention.forward() lines 104-132, AttentionLayer.forward() lines 158-178",
+      "description": "编码阶段是显式的多层 Transformer Encoder。每个 EncoderLayer 先执行基于 ProbAttention 的多头自注意力：采样并选择具有稀疏性的 top-u 查询，仅对选中的查询计算完整 QK 相似度，再更新初始上下文；随后通过 1x1 卷积构成的前馈网络进行非线性变换。启用 distil 且任务名包含 forecast 时，Encoder 在中间层后插入 ConvLayer，通过卷积、批归一化、ELU 和步长为 2 的最大池化压缩时间长度。EncoderLayer 内部采用注意力残差和前馈残差，Encoder 末端接 LayerNorm。编码结果作为解码器的 cross-attention 键和值。",
+      "stage": "encoder",
+      "dimension": "在 d_model 隐藏维建模时间依赖，并可能通过蒸馏卷积将时间长度逐层减半",
+      "input_spec": "enc_out: [B, L_enc, d_model]，由 enc_embedding 产生；attn_mask=None",
+      "output_spec": "encoder_hidden: [B, L_enc_out, d_model]，其中 L_enc_out 等于 L_enc 或经 distil 卷积压缩后的长度；另返回 attns 列表，但当前配置 output_attention=False，注意力张量通常为 None",
+      "confidence": 0.99
+    },
+    {
+      "name": "decoder",
+      "source_location": "Informer.py: Decoder construction lines 47-67, long_forecast() lines 50-57, short_forecast() lines 39-46; Transformer_EncDec.py: DecoderLayer.forward() lines 82-110, Decoder.forward() lines 114-126; SelfAttention_Family.py: ProbAttention.forward() lines 104-132",
+      "description": "仅预测任务（long_term_forecast 和 short_term_forecast）具有显式解码阶段。Decoder 的每层先对解码 token 执行带因果掩码的 ProbAttention 自注意力，再对编码器输出执行非因果 ProbAttention 交叉注意力，之后通过 1x1 卷积前馈网络和残差连接更新表示。Decoder 末端接 LayerNorm 和线性投影，将 d_model 映射到 c_out。imputation、anomaly_detection 和 classification 分支不调用 Decoder，因此对这三个任务该槽位为 no_op，而不是由预测头替代解码器。",
+      "stage": "decoder",
+      "dimension": "解码 token 与编码记忆之间的自注意力和交叉注意力建模",
+      "input_spec": "decoder_input: [B, L_dec, d_model]，由 dec_embedding 产生；cross: [B, L_enc_out, d_model]，由 Encoder 产生；x_mask=None、cross_mask=None",
+      "output_spec": "decoded_output: [B, L_dec, c_out]；Decoder 内部的投影把 [B, L_dec, d_model] 映射为 [B, L_dec, c_out]",
+      "confidence": 0.99
+    },
+    {
+      "name": "postprocessing",
+      "source_location": "Informer.py: forward() lines 89-108, short_forecast() lines 46-47, imputation() lines 61-67, anomaly_detection() lines 69-75, classification() lines 77-87; Transformer_EncDec.py: Decoder.forward() lines 121-125",
+      "description": "输出侧按任务分支执行不同的后处理。短期预测先使用预处理阶段保存的 mean_enc 和 std_enc 对解码器输出反归一化；长期预测直接裁剪最后 pred_len 个时间步。插补和异常检测在编码器输出上使用 Linear 投影到 c_out。分类分支对编码表示执行 GELU、dropout，并利用 x_mark_enc.unsqueeze(-1) 将填充位置置零，再展平所有时间和 d_model 维并投影到 num_class。",
+      "stage": "postprocessing",
+      "dimension": "预测裁剪、反归一化、任务输出投影或分类展平",
+      "input_spec": "预测路径输入 dec_out: [B, L_dec, c_out]，以及 short_term_forecast 的 mean_enc/std_enc: [B, 1, E]；插补和异常检测输入 enc_out: [B, L_enc_out, d_model]；分类输入 enc_out: [B, L_enc, d_model] 和 x_mark_enc: [B, L_enc]",
+      "output_spec": "long_term_forecast: [B, pred_len, c_out]；short_term_forecast: [B, pred_len, c_out]，并已按 [B, 1, E] 广播反归一化；imputation: [B, L_enc_out, c_out]；anomaly_detection: [B, L_enc_out, c_out]；classification: [B, num_class]",
+      "confidence": 0.99
+    }
+  ],
+  "forward_walkthrough": "实际执行顺序首先由 task_name 分支决定：1) long_term_forecast：x_enc 经 enc_embedding 转为 [B, L_enc, d_model]，x_dec 经 dec_embedding 转为 [B, L_dec, d_model]；编码器通过 ProbAttention 自注意力、层内残差、前馈残差，以及可选的 distil ConvLayer 产生 encoder_hidden；解码器以 dec_token 为查询进行因果自注意力，再以 encoder_hidden 作为键和值进行交叉注意力，最终投影到 c_out；输出裁剪为最后 pred_len 个时间步。2) short_term_forecast：在分支入口先用 x_enc 的时间维均值和标准差对 x_enc 归一化，之后执行与长期预测相同的编码-解码路径；输出再乘 std_enc 并加 mean_enc，最后裁剪最后 pred_len 个时间步。3) imputation：x_enc 经编码后不进入 Decoder，而由 Linear 投影到 c_out。4) anomaly_detection：x_enc 在无时间标记的情况下嵌入并编码，再由 Linear 投影到 c_out。5) classification：x_enc 嵌入并编码，经过 GELU 和 dropout 后用 x_mark_enc 屏蔽填充位置，再展平为 [B, L_enc * d_model] 并分类。跨槽位主要接线为：preprocessing 的归一化输入接到 enc_embedding，归一化统计量跨越整个网络保留到 postprocessing；enc_embedding 接到 Encoder；Encoder 输出同时保留为编码结果或作为 Decoder 的 cross-attention 键值；Decoder 输出接到预测后处理。encoder 与 decoder 内部均存在显式残差连接，但不同槽位之间除上述数据流和短期预测统计量外没有额外残差旁路。",
+  "summary": "INFORMER 的核心是 DataEmbedding 将数值序列和时间标记映射为 d_model 维 token，随后以 ProbAttention 构成编码器；在长期预测和短期预测中，再通过显式 Decoder 的因果自注意力和编码器交叉注意力生成多步输出。短期预测额外具有预测前归一化和预测后反归一化，这是源码中唯一明确的预处理机制。插补、异常检测和分类只使用 Encoder，不存在显式 Decoder，因此其 decoder 槽位为 no_op。后处理主要负责任务特定线性投影、短期预测反归一化、长期预测时间维裁剪以及分类输出展平。"
+}

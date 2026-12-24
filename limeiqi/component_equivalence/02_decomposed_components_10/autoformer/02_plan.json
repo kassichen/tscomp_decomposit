@@ -1,0 +1,160 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "输入序列长度、预测长度、标签长度和输入变量维度",
+      "source_location": "Autoformer.py: forecast() 中的 series_decomp(x_enc)、mean/zeros 构造；Autoformer_EncDec.py: moving_avg.forward()、series_decomp.forward()",
+      "input_spec": "x_enc: [B, L, D_in]；pred_len: 标量；label_len: 标量；x_dec: [B, L_dec, D_in]，用于确定初始化张量的变量维度",
+      "output_spec": "seasonal_init: [B, label_len + pred_len, D_in]；trend_init: [B, label_len + pred_len, D_in]；mean: [B, pred_len, D_in]；zeros: [B, pred_len, D_in]",
+      "weight_source": [
+        "无学习参数",
+        "移动平均窗口由 configs.moving_avg 指定"
+      ],
+      "rationale": "在预测任务主网络前显式完成趋势-季节分解。编码序列的趋势部分取最后 label_len 个位置并拼接编码序列均值复制得到的 pred_len 个值；季节部分取最后 label_len 个位置并拼接 pred_len 个零。该槽位只在 long_term_forecast 和 short_term_forecast 中参与主预测路径。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "时间维 token 序列，隐藏维度 d_model",
+      "source_location": "Autoformer.py: enc_embedding、dec_embedding 的构造及 forecast()；Embed.py: DataEmbedding_wo_pos、TokenEmbedding、TemporalEmbedding、TimeFeatureEmbedding",
+      "input_spec": "编码路径：x_enc: [B, L, D_in]，x_mark_enc: [B, L, M] 或 None；解码路径：seasonal_init: [B, label_len + pred_len, D_in]，x_mark_dec: [B, label_len + pred_len, M] 或 None",
+      "output_spec": "enc_out: [B, L, d_model]；dec_out: [B, label_len + pred_len, d_model]",
+      "weight_source": [
+        "TokenEmbedding 的 Conv1d 权重，由 nn.Conv1d 初始化",
+        "TemporalEmbedding 或 TimeFeatureEmbedding 的嵌入层/线性层权重",
+        "Dropout 无学习参数"
+      ],
+      "rationale": "使用 DataEmbedding_wo_pos 将数值序列投影到 d_model 维，并可选叠加时间标记特征。TokenEmbedding 使用 kernel_size=3、circular padding 的 Conv1d 沿时间维提取局部特征；由于采用 wo_pos 变体，数值表示不显式叠加 PositionalEmbedding。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "多头隐藏维度 d_model，序列长度 L",
+      "source_location": "Autoformer.py: self.encoder 及 forecast()/imputation()/anomaly_detection()/classification()；Autoformer_EncDec.py: EncoderLayer、Encoder、my_Layernorm；AutoCorrelation.py: AutoCorrelation、AutoCorrelationLayer",
+      "input_spec": "x: [B, L, d_model]；内部 query、key、value 为 [B, L, H, d_model // H] 或对应的多头投影结果",
+      "output_spec": "编码季节表示: [B, L, d_model]；attns: 每层一个元素，通常为 None，因为 output_attention=False",
+      "weight_source": [
+        "AutoCorrelationLayer 的 query_projection、key_projection、value_projection 和 out_projection",
+        "EncoderLayer 的 conv1、conv2 权重",
+        "Encoder 末尾 my_Layernorm 的 LayerNorm 权重与偏置",
+        "自相关模块本身无学习参数"
+      ],
+      "rationale": "编码器由多层渐进式分解 EncoderLayer 组成。每层先执行基于 FFT 周期相关和 top-k 时间延迟聚合的 AutoCorrelation，并通过残差连接加回输入；随后进行移动平均分解，前馈卷积增强后再分解。输出季节表示经 my_Layernorm 做沿时间维去均值的特殊归一化。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "解码序列长度 label_len + pred_len，季节隐藏维度 d_model，输出变量维度 c_out",
+      "source_location": "Autoformer.py: self.decoder 及 forecast()；Autoformer_EncDec.py: DecoderLayer、Decoder",
+      "input_spec": "预测任务：dec_out: [B, label_len + pred_len, d_model]；cross=enc_out: [B, L, d_model]；trend=trend_init: [B, label_len + pred_len, D_in]",
+      "output_spec": "预测任务：季节输出 seasonal_part: [B, label_len + pred_len, c_out]；累计趋势输出 trend_part: [B, label_len + pred_len, c_out]。对于 imputation、anomaly_detection、classification，该槽位为 no_op",
+      "weight_source": [
+        "DecoderLayer 的自相关和跨自相关投影权重",
+        "DecoderLayer 的 conv1、conv2 权重",
+        "DecoderLayer 的 circular padding Conv1d projection 权重",
+        "Decoder 的最终 Linear 投影权重与偏置",
+        "Decoder 末尾 my_Layernorm 的 LayerNorm 权重与偏置"
+      ],
+      "rationale": "预测任务使用显式 Decoder：先进行季节分量自相关解码，再以编码器输出作为 cross 进行跨自相关；每层的三次分解产生 trend1、trend2、trend3，求和后经卷积形成残差趋势，并在 Decoder 层间持续累加。Decoder 最终对季节表示进行特殊 LayerNorm 和线性投影。非预测任务源码未构造 Decoder，必须走 no_op 分支。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "输出时间长度、输出变量维度或类别维度",
+      "source_location": "Autoformer.py: forecast()、imputation()、anomaly_detection()、classification()、forward()；Autoformer_EncDec.py: Decoder.forward() 中的 projection",
+      "input_spec": "预测：seasonal_part 和 trend_part 均为 [B, label_len + pred_len, c_out]；插补/异常检测：enc_out: [B, L, d_model]；分类：enc_out: [B, L, d_model]，x_mark_enc: [B, L, M]",
+      "output_spec": "预测： [B, pred_len, c_out]；插补： [B, L, c_out]；异常检测： [B, L, c_out]；分类： [B, num_class]",
+      "weight_source": [
+        "插补和异常检测的 Linear projection 权重与偏置",
+        "分类的 GELU 和 Dropout 无学习参数",
+        "分类的 Linear projection 权重与偏置",
+        "预测路径的最终 seasonal/trend 加和与裁剪无学习参数"
+      ],
+      "rationale": "预测路径将 Decoder 的季节输出与累计趋势输出相加完成趋势恢复，再裁剪最后 pred_len 个时间步。插补和异常检测直接将编码表示投影到 c_out。分类路径先执行 GELU、Dropout，用 x_mark_enc 将 padding 表示置零，再展平时间维与隐藏维并投影到 num_class。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "preprocessing",
+      "disposition": "implement_new",
+      "target": "",
+      "reason": "该槽位直接实现移动平均分解以及 Decoder 初始化所需的季节、趋势张量构造。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "disposition": "merge_into",
+      "target": "embedding_tokenization",
+      "reason": "TokenEmbedding 与可选时间特征嵌入共同构成一个粗粒度输入表示槽位，不进一步拆分为独立组件。"
+    },
+    {
+      "name": "encoder",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "AutoCorrelationLayer、EncoderLayer、前馈卷积、渐进式分解和 my_Layernorm 共同构成统一编码主干。"
+    },
+    {
+      "name": "decoder",
+      "disposition": "merge_into",
+      "target": "decoder",
+      "reason": "自相关解码、跨自相关解码、趋势累积和 Decoder 输出投影必须作为一个预测专用解码槽位维护；非预测任务在此槽位显式 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "趋势恢复、任务特定预测头、padding 置零、展平和最终裁剪共同属于输出整理阶段。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "原始 x_enc: [B, L, D_in] 以及 x_dec、pred_len、label_len",
+      "output_to": "embedding_tokenization、decoder",
+      "note": "仅 long_term_forecast 和 short_term_forecast 激活。seasonal_init 和 trend_init 直接提供给后续嵌入和解码趋势初始化；mean 与 zeros 是中间构造量。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "编码路径的 x_enc、x_mark_enc；预测路径的 seasonal_init、x_mark_dec",
+      "output_to": "encoder、decoder",
+      "note": "编码输出 enc_out 进入 Encoder；季节初始化输出 dec_out 进入 Decoder。DataEmbedding_wo_pos 不添加显式位置编码。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization 产生的 enc_out: [B, L, d_model]",
+      "output_to": "decoder",
+      "note": "每层 AutoCorrelation 输出通过残差分支加回当前层输入；随后分解、卷积增强和再次分解。非预测任务也复用该 Encoder，且输出进入对应 postprocessing 路径。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "embedding_tokenization 产生的 dec_out、encoder 产生的 enc_out、preprocessing 产生的 trend_init",
+      "output_to": "postprocessing",
+      "note": "仅预测任务激活。自相关和跨自相关输出分别经过残差更新并分解；trend1、trend2、trend3 求和后形成本层 residual_trend，并在 Decoder 层间累加。非预测任务在此步骤为 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "预测路径的 seasonal_part、trend_part；非预测路径的 enc_out 和分类用 x_mark_enc",
+      "output_to": "任务输出",
+      "note": "预测路径执行 seasonal_part + trend_part 后裁剪最后 pred_len 步；插补和异常检测直接投影 enc_out；分类执行 GELU、Dropout、padding 置零、reshape 和分类投影。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "imputation、anomaly_detection、classification 的显式 Decoder",
+      "reason": "源码仅在 long_term_forecast 和 short_term_forecast 中构造 Decoder；其他任务直接从 Encoder 输出进入预测头，因此这些任务的 decoder 槽位必须是 no_op，不能用投影头冒充 Decoder。"
+    },
+    {
+      "name": "额外的显式位置编码注入",
+      "reason": "Autoformer 的主路径使用 DataEmbedding_wo_pos。PositionalEmbedding 虽存在于 Embed.py，但未被主模型调用，因此不规划到 embedding_tokenization 的主路径中。"
+    },
+    {
+      "name": "均值方差归一化及独立逆归一化",
+      "reason": "源码未实现均值方差归一化或对应逆归一化；仅存在移动平均分解和 my_Layernorm，不能额外引入归一化槽位。"
+    },
+    {
+      "name": "将 Decoder 的三次分解拆成独立固定槽位",
+      "reason": "三次分解属于 DecoderLayer 内部的渐进式分解机制，拆分会破坏粗粒度槽位约束，并重复描述同一 Decoder 组件。"
+    }
+  ],
+  "summary": "规划保留 Autoformer 的五个固定槽位：预测任务执行移动平均趋势-季节预处理、无显式位置编码的嵌入、基于 FFT 自相关的渐进式分解 Encoder、预测专用 Decoder，以及趋势恢复和任务特定输出整理。Decoder 在 long_term_forecast 和 short_term_forecast 中完整装配，在 imputation、anomaly_detection 和 classification 中明确为 no_op。forward_plan 同时记录了 Encoder 的残差分支、Decoder 的分解趋势累积分支，以及预测/非预测任务的条件接线。"
+}

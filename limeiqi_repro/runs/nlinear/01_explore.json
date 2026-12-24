@@ -1,0 +1,36 @@
+{
+  "mechanisms": [
+    {
+      "name": "last_value_subtraction",
+      "source_location": "zoo/models/nlinear.py: forward, line 16-17",
+      "description": "在输入进入线性层之前，减去序列最后一个时间步的值，实现去趋势操作，使模型学习增量变化。",
+      "stage": "preprocessing",
+      "dimension": "batch, seq_len, channels",
+      "input_spec": "x: (B, L, C)",
+      "output_spec": "x_centered: (B, L, C)",
+      "confidence": 1.0
+    },
+    {
+      "name": "linear_encoder",
+      "source_location": "zoo/models/nlinear.py: __init__, line 13; forward, line 18",
+      "description": "一个线性层作为主编码主干，将输入序列长度映射到预测长度，作用于通道维度上。",
+      "stage": "encoder",
+      "dimension": "batch, channels, seq_len -> batch, channels, pred_len",
+      "input_spec": "x_centered permuted: (B, C, L)",
+      "output_spec": "y: (B, C, H)",
+      "confidence": 1.0
+    },
+    {
+      "name": "last_value_addition",
+      "source_location": "zoo/models/nlinear.py: forward, line 20",
+      "description": "在线性层输出后，加回之前减去的最后一个时间步的值，恢复趋势分量。",
+      "stage": "postprocessing",
+      "dimension": "batch, pred_len, channels",
+      "input_spec": "y permuted: (B, H, C), seq_last: (B, 1, C)",
+      "output_spec": "final_output: (B, H, C)",
+      "confidence": 1.0
+    }
+  ],
+  "forward_walkthrough": "1. 输入 x (B, L, C) 进入 forward。\n2. 取 x 最后一个时间步 seq_last = x[:, -1:, :] (B, 1, C)，并 detach 防止梯度传播。\n3. 预处理：x = x - seq_last，得到去趋势后的 x_centered (B, L, C)。\n4. 将 x_centered 的维度置换为 (B, C, L)，输入线性层 self.linear，输出 y (B, C, H)。\n5. 将 y 置换回 (B, H, C)。\n6. 后处理：y = y + seq_last，加回趋势，得到最终输出 (B, H, C)。",
+  "summary": "NLinear 模型采用粗粒度机制：预处理阶段通过减去最后一个时间步的值实现去趋势，编码阶段使用单一线性层进行序列映射，后处理阶段加回趋势值。模型没有独立的 embedding/tokenization 和 decoder 阶段。"
+}

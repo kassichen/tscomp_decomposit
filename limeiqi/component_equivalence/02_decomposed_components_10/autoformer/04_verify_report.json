@@ -1,0 +1,223 @@
+{
+  "model_key": "autoformer",
+  "model": "AUTOFORMER",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\autoformer_20261218_172729",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 51,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 26,
+    "mapped_component_tensors": 24,
+    "unmapped_component_tensors": 2
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "Preprocessing / NoOpPreprocessing",
+      "dimension": "输入/标签/预测时间维与输入变量维",
+      "files": [
+        "common.py",
+        "preprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "时间维 token 序列与隐藏维 d_model",
+      "files": [
+        "embedding_tokenization.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 4,
+        "mapped_params": 2,
+        "declared_entries": 4,
+        "declared_missing": [
+          "embedding_tokenization.enc_embedding.value_embedding.token_conv.weight<-原模型 enc_embedding.value_embedding.tokenConv.weight；由 nn.Conv1d(c_in,d_model,3,circular,bias=False) 以 Kaiming normal 初始化",
+          "embedding_tokenization.dec_embedding.value_embedding.token_conv.weight<-原模型 dec_embedding.value_embedding.tokenConv.weight；由 nn.Conv1d(c_in,d_model,3,circular,bias=False) 以 Kaiming normal 初始化",
+          "embedding_tokenization.enc_embedding.temporal_embedding.*<-原模型 enc_embedding.temporal_embedding；fixed 模式为固定正余弦 Embedding 权重，timeF 模式为 Linear 权重",
+          "embedding_tokenization.dec_embedding.temporal_embedding.*<-原模型 dec_embedding.temporal_embedding；fixed 模式为固定正余弦 Embedding 权重，timeF 模式为 Linear 权重"
+        ],
+        "fallback_used": [
+          "enc_embedding.value_embedding.token_conv.weight~=enc_embedding.value_embedding.tokenConv.weight",
+          "dec_embedding.value_embedding.token_conv.weight~=dec_embedding.value_embedding.tokenConv.weight"
+        ],
+        "unmapped": [
+          "enc_embedding.temporal_embedding.embedding.weight",
+          "dec_embedding.temporal_embedding.embedding.weight"
+        ]
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "EncoderComponent",
+      "dimension": "隐藏维 d_model、编码时间维 L、多头维 H",
+      "files": [
+        "common.py",
+        "encoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 22,
+        "mapped_params": 22,
+        "declared_entries": 12,
+        "declared_missing": [
+          "encoder.encoder.norm.layernorm.weight<-原模型 encoder.norm.layernorm.weight",
+          "encoder.encoder.norm.layernorm.bias<-原模型 encoder.norm.layernorm.bias"
+        ],
+        "fallback_used": [
+          "encoder.attn_layers.0.attention.query_projection.weight==encoder.attn_layers.0.attention.query_projection.weight",
+          "encoder.attn_layers.0.attention.query_projection.bias==encoder.attn_layers.0.attention.query_projection.bias",
+          "encoder.attn_layers.0.attention.key_projection.weight==encoder.attn_layers.0.attention.key_projection.weight",
+          "encoder.attn_layers.0.attention.key_projection.bias==encoder.attn_layers.0.attention.key_projection.bias",
+          "encoder.attn_layers.0.attention.value_projection.weight==encoder.attn_layers.0.attention.value_projection.weight",
+          "encoder.attn_layers.0.attention.value_projection.bias==encoder.attn_layers.0.attention.value_projection.bias",
+          "encoder.attn_layers.0.attention.out_projection.weight==encoder.attn_layers.0.attention.out_projection.weight",
+          "encoder.attn_layers.0.attention.out_projection.bias==encoder.attn_layers.0.attention.out_projection.bias",
+          "encoder.attn_layers.0.conv1.weight==encoder.attn_layers.0.conv1.weight",
+          "encoder.attn_layers.0.conv2.weight==encoder.attn_layers.0.conv2.weight",
+          "encoder.attn_layers.1.attention.query_projection.weight==encoder.attn_layers.1.attention.query_projection.weight",
+          "encoder.attn_layers.1.attention.query_projection.bias==encoder.attn_layers.1.attention.query_projection.bias",
+          "encoder.attn_layers.1.attention.key_projection.weight==encoder.attn_layers.1.attention.key_projection.weight",
+          "encoder.attn_layers.1.attention.key_projection.bias==encoder.attn_layers.1.attention.key_projection.bias",
+          "encoder.attn_layers.1.attention.value_projection.weight==encoder.attn_layers.1.attention.value_projection.weight",
+          "encoder.attn_layers.1.attention.value_projection.bias==encoder.attn_layers.1.attention.value_projection.bias",
+          "encoder.attn_layers.1.attention.out_projection.weight==encoder.attn_layers.1.attention.out_projection.weight",
+          "encoder.attn_layers.1.attention.out_projection.bias==encoder.attn_layers.1.attention.out_projection.bias",
+          "encoder.attn_layers.1.conv1.weight==encoder.attn_layers.1.conv1.weight",
+          "encoder.attn_layers.1.conv2.weight==encoder.attn_layers.1.conv2.weight",
+          "encoder.norm.layernorm.weight==encoder.norm.layernorm.weight",
+          "encoder.norm.layernorm.bias==encoder.norm.layernorm.bias"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "DecoderComponent / NoOpDecoder",
+      "dimension": "解码时间维 T=label_len+pred_len、季节隐藏维 d_model、趋势输出维 c_out",
+      "files": [
+        "common.py",
+        "decoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 15,
+        "declared_missing": [
+          "decoder.decoder.norm.layernorm.weight<-原模型 decoder.norm.layernorm.weight",
+          "decoder.decoder.norm.layernorm.bias<-原模型 decoder.norm.layernorm.bias",
+          "decoder.decoder.projection.weight<-原模型 decoder.projection.weight",
+          "decoder.decoder.projection.bias<-原模型 decoder.projection.bias"
+        ],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "任务特定输出时间维、变量维或类别维",
+      "files": [
+        "postprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 2,
+        "declared_missing": [
+          "postprocessing.projection.weight<-imputation/anomaly_detection 时对应原模型 projection.weight；classification 时对应原模型分类 projection.weight",
+          "postprocessing.projection.bias<-imputation/anomaly_detection 时对应原模型 projection.bias；classification 时对应原模型分类 projection.bias"
+        ],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "任务分支判定；若 long_term_forecast/short_term_forecast：x_enc [B,L,D_in]、x_dec [B,L_dec,D_dec]。",
+      "output": "seasonal_init [B,label_len+pred_len,D_in]、trend_init [B,label_len+pred_len,D_in]、mean/zeros；非预测分支为 no_op。",
+      "adapter_note": "预测路径将 seasonal_init 同时送往 embedding_tokenization，将 trend_init 送往 decoder。非预测路径不消费这些张量。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "预测：x_enc、x_mark_enc、seasonal_init、x_mark_dec；插补：x_enc、x_mark_enc；异常检测：x_enc、None；分类：x_enc、None。",
+      "output": "enc_out [B,L,d_model]；预测路径额外产生 dec_out [B,T,d_model]。",
+      "adapter_note": "DataEmbedding_wo_pos 不添加显式位置编码。解码 token 维长度 T 必须与 decoder 输入一致。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "enc_out [B,L,d_model]，attn_mask=None。",
+      "output": "编码季节表示 enc_out [B,L,d_model]；attentions 为逐层列表且当前均为 None。",
+      "adapter_note": "自相关输出通过残差分支加回每层当前输入；前馈卷积输出与分解后的 seasonal 张量并联相加后再分解。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "仅预测任务：dec_out [B,T,d_model]、cross=enc_out [B,L,d_model]、trend=trend_init [B,T,D_in]、x_mask=None、cross_mask=None。",
+      "output": "预测：seasonal_part [B,T,c_out]、trend_part [B,T,c_out]；非预测任务为显式 no_op，Encoder 输出直接旁路至 postprocessing。",
+      "adapter_note": "self-correlation 和 cross-correlation 都采用残差接线；trend1+trend2+trend3 经卷积后逐层累加到 trend_init。若 D_in!=c_out，在首次加法前执行无参数截断/补零 adapter。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "预测：seasonal_part、trend_part；插补：enc_out；异常检测：enc_out；分类：enc_out 和 x_mark_enc。",
+      "output": "预测 [B,pred_len,c_out]；插补 [B,L,c_out]；异常检测 [B,L,c_out]；分类 [B,num_class]。",
+      "adapter_note": "预测路径执行 seasonal/trend 并联相加和时间维裁剪；分类路径执行非线性、dropout、padding 置零、时间-隐藏维重排和分类投影。"
+    },
+    {
+      "order": 6,
+      "component": "model",
+      "input": "forward(x_enc, x_mark_enc=None, x_dec=None, x_mark_dec=None, mask=None)。",
+      "output": "按 task_name 返回对应任务张量。",
+      "adapter_note": "long_term_forecast/short_term_forecast 完整经过五槽；imputation 和 anomaly_detection 使用 preprocessing=NoOpPreprocessing、decoder=NoOpDecoder；classification 额外要求 x_mark_enc。mask 参数保留接口但与原源码一致，不参与计算。"
+    }
+  ],
+  "notes": "实现严格保留 Autoformer 的五个粗粒度固定槽位。preprocessing 在非预测任务为无参数恒等/no-op；decoder 在非预测任务为无参数透传实现，并且实际 Model 接线直接旁路 Decoder。源码 Decoder 将 trend_init 与投影后的 residual_trend 相加，因此隐含要求输入变量维与 c_out 相同；实现额外提供无参数截断/补零 adapter 以避免维度错误，在常规等维配置下与源码完全一致。分类任务沿用源码行为：x_mark_enc 必须存在，且通常使用最后一维为 1 的标记，使广播后展平的元素数仍为 B*seq_len*d_model。文件中的 token_conv 对应原文件 tokenConv；其余权重可通过 weight_mapping 中列出的对应关系迁移，未新增原模型不存在的归一化、位置编码或独立逆归一化模块。"
+}

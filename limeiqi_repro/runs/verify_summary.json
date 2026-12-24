@@ -1,0 +1,97 @@
+[
+  {
+    "model": "tsmixer",
+    "pass": true,
+    "max_abs_diff": 0.0,
+    "error": "",
+    "weights": {
+      "encoder": {
+        "total": 8,
+        "mapped": 8,
+        "unmapped": []
+      },
+      "postprocessing": {
+        "total": 2,
+        "mapped": 2,
+        "unmapped": []
+      }
+    },
+    "shape_ok": true
+  },
+  {
+    "model": "dlinear",
+    "pass": true,
+    "max_abs_diff": 0.0,
+    "error": "",
+    "weights": {
+      "model": {
+        "total": 4,
+        "mapped": 4,
+        "unmapped": []
+      }
+    },
+    "shape_ok": true
+  },
+  {
+    "model": "nlinear",
+    "pass": true,
+    "max_abs_diff": 0.0,
+    "error": "",
+    "weights": {
+      "encoder": {
+        "total": 2,
+        "mapped": 2,
+        "unmapped": []
+      }
+    },
+    "shape_ok": true
+  },
+  {
+    "model": "patchtst",
+    "pass": true,
+    "max_abs_diff": 0.0,
+    "error": "",
+    "weights": {
+      "emb": {
+        "total": 2,
+        "mapped": 2,
+        "unmapped": []
+      },
+      "enc": {
+        "total": 21,
+        "mapped": 21,
+        "unmapped": []
+      },
+      "post": {
+        "total": 2,
+        "mapped": 2,
+        "unmapped": []
+      }
+    },
+    "shape_ok": true
+  },
+  {
+    "model": "itransformer",
+    "pass": true,
+    "max_abs_diff": 3.5762786865234375e-07,
+    "error": "",
+    "weights": {
+      "emb": {
+        "total": 3,
+        "mapped": 3,
+        "unmapped": []
+      },
+      "enc": {
+        "total": 12,
+        "mapped": 12,
+        "unmapped": []
+      },
+      "post": {
+        "total": 2,
+        "mapped": 2,
+        "unmapped": []
+      }
+    },
+    "shape_ok": true
+  }
+]

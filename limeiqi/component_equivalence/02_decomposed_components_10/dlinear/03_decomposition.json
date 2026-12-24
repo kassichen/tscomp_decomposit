@@ -1,0 +1,162 @@
+{
+  "files": [
+    {
+      "path": "embedding_tokenization.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass EmbeddingTokenization(nn.Module):\n    \"\"\"Project each input time point from d_model features to enc_in channels.\"\"\"\n\n    def __init__(self, d_model: int, enc_in: int):\n        super().__init__()\n        self.d_model = d_model\n        self.enc_in = enc_in\n        self.input_proj = nn.Linear(self.d_model, self.enc_in)\n\n    def forward(\n        self,\n        x: torch.Tensor,\n        attn_mask: torch.Tensor = None,\n        tau: torch.Tensor = None,\n        delta: torch.Tensor = None,\n    ) -> torch.Tensor:\n        del attn_mask, tau, delta\n        if x.ndim != 3:\n            raise ValueError(f\"Expected x with shape [B, L, d_model], got {tuple(x.shape)}\")\n        if x.shape[-1] != self.d_model:\n            raise ValueError(\n                f\"Expected final dimension {self.d_model}, got {x.shape[-1]}\"\n            )\n        return self.input_proj(x)\n"
+    },
+    {
+      "path": "preprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass MovingAverage(nn.Module):\n    \"\"\"Moving-average trend extraction equivalent to the source implementation.\"\"\"\n\n    def __init__(self, kernel_size: int, stride: int = 1):\n        super().__init__()\n        self.kernel_size = kernel_size\n        self.avg = nn.AvgPool1d(kernel_size=kernel_size, stride=stride, padding=0)\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        if x.ndim != 3:\n            raise ValueError(f\"Expected x with shape [B, L, C], got {tuple(x.shape)}\")\n        if self.kernel_size < 1:\n            raise ValueError(\"kernel_size must be positive\")\n\n        front = x[:, 0:1, :].repeat(1, (self.kernel_size - 1) // 2, 1)\n        end = x[:, -1:, :].repeat(1, (self.kernel_size - 1) // 2, 1)\n        padded = torch.cat([front, x, end], dim=1)\n        smoothed = self.avg(padded.permute(0, 2, 1))\n        return smoothed.permute(0, 2, 1)\n\n\nclass SeriesDecomposition(nn.Module):\n    \"\"\"Split a sequence into a moving-average trend and seasonal residual.\"\"\"\n\n    def __init__(self, kernel_size: int):\n        super().__init__()\n        self.moving_avg = MovingAverage(kernel_size, stride=1)\n\n    def forward(self, x: torch.Tensor):\n        trend = self.moving_avg(x)\n        seasonal = x - trend\n        return seasonal, trend\n\n\nclass Preprocessing(nn.Module):\n    \"\"\"Fixed preprocessing slot implementing DLinear series decomposition.\"\"\"\n\n    def __init__(self, kernel_size: int = 25):\n        super().__init__()\n        self.kernel_size = kernel_size\n        self.decomposition = SeriesDecomposition(self.kernel_size)\n\n    def forward(self, projected_x: torch.Tensor):\n        if projected_x.ndim != 3:\n            raise ValueError(\n                \"Expected projected_x with shape [B, L, enc_in], \"\n                f\"got {tuple(projected_x.shape)}\"\n            )\n        seasonal, trend = self.decomposition(projected_x)\n        return seasonal, trend\n"
+    },
+    {
+      "path": "encoder.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass Encoder(nn.Module):\n    \"\"\"Parallel seasonal and trend linear forecasting branches.\"\"\"\n\n    def __init__(\n        self,\n        seq_len: int,\n        pred_len: int,\n        enc_in: int,\n        individual: bool = False,\n    ):\n        super().__init__()\n        self.seq_len = seq_len\n        self.pred_len = pred_len\n        self.enc_in = enc_in\n        self.individual = individual\n\n        if self.individual:\n            self.Linear_Seasonal = nn.ModuleList(\n                [nn.Linear(self.seq_len, self.pred_len) for _ in range(self.enc_in)]\n            )\n            self.Linear_Trend = nn.ModuleList(\n                [nn.Linear(self.seq_len, self.pred_len) for _ in range(self.enc_in)]\n            )\n        else:\n            self.Linear_Seasonal = nn.Linear(self.seq_len, self.pred_len)\n            self.Linear_Trend = nn.Linear(self.seq_len, self.pred_len)\n\n    def forward(self, seasonal: torch.Tensor, trend: torch.Tensor):\n        if seasonal.ndim != 3 or trend.ndim != 3:\n            raise ValueError(\n                \"Expected seasonal and trend with shape [B, L, enc_in]\"\n            )\n        if seasonal.shape != trend.shape:\n            raise ValueError(\n                \"seasonal and trend must have identical shapes, got \"\n                f\"{tuple(seasonal.shape)} and {tuple(trend.shape)}\"\n            )\n\n        batch_size, seq_len, channels = seasonal.shape\n        if seq_len != self.seq_len:\n            raise ValueError(\n                f\"Expected sequence length {self.seq_len}, got {seq_len}\"\n            )\n        if channels != self.enc_in:\n            raise ValueError(\n                f\"Expected {self.enc_in} channels, got {channels}\"\n            )\n\n        seasonal = seasonal.permute(0, 2, 1)\n        trend = trend.permute(0, 2, 1)\n\n        if self.individual:\n            seasonal_output = torch.zeros(\n                [batch_size, self.enc_in, self.pred_len],\n                dtype=seasonal.dtype,\n                device=seasonal.device,\n            )\n            trend_output = torch.zeros(\n                [batch_size, self.enc_in, self.pred_len],\n                dtype=trend.dtype,\n                device=trend.device,\n            )\n            for channel in range(self.enc_in):\n                seasonal_output[:, channel, :] = self.Linear_Seasonal[channel](\n                    seasonal[:, channel, :]\n                )\n                trend_output[:, channel, :] = self.Linear_Trend[channel](\n                    trend[:, channel, :]\n                )\n        else:\n            seasonal_output = self.Linear_Seasonal(seasonal)\n            trend_output = self.Linear_Trend(trend)\n\n        return seasonal_output, trend_output\n"
+    },
+    {
+      "path": "decoder.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass Decoder(nn.Module):\n    \"\"\"Explicit no-op decoder slot preserving the encoder's forecast tuple.\"\"\"\n\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, seasonal_output: torch.Tensor, trend_output: torch.Tensor):\n        return seasonal_output, trend_output\n"
+    },
+    {
+      "path": "postprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass Postprocessing(nn.Module):\n    \"\"\"Fuse the two forecast branches and restore the public tensor layout.\"\"\"\n\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, seasonal_output: torch.Tensor, trend_output: torch.Tensor):\n        if seasonal_output.shape != trend_output.shape:\n            raise ValueError(\n                \"seasonal_output and trend_output must have identical shapes, got \"\n                f\"{tuple(seasonal_output.shape)} and {tuple(trend_output.shape)}\"\n            )\n        if seasonal_output.ndim != 3:\n            raise ValueError(\n                \"Expected branch outputs with shape [B, enc_in, pred_len], \"\n                f\"got {tuple(seasonal_output.shape)}\"\n            )\n        output = seasonal_output + trend_output\n        return output.permute(0, 2, 1)\n"
+    }
+  ],
+  "components": [
+    {
+      "name": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "时间维移动平均分解：[B, L, enc_in] -> seasonal [B, L, enc_in] + trend [B, L, enc_in]",
+      "files": [
+        "preprocessing.py"
+      ],
+      "source_location": "MovingAvg.forward；SeriesDecomp.forward；DLinearBackbone.forward 中 self.decomposition(x) 的调用",
+      "input_spec": "projected_x: Tensor，形状 [B, L, enc_in]；L 应等于模型 seq_len",
+      "output_spec": "(seasonal, trend)：二者形状均为 [B, L, enc_in]；seasonal = projected_x - trend",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "组件无训练参数；AvgPool1d 不注册 state_dict 权重。",
+        "趋势由前后边界值复制填充后的移动平均得到，季节分量通过残差接线 projected_x - trend 构造。",
+        "默认 kernel_size=25 为奇数，移动平均保持时间长度 L 不变。偶数 kernel_size 在源码式填充下可能产生 L-1 的时间长度，随后无法满足 encoder 的 seq_len 契约；本实现保留源码计算而不静默补齐。"
+      ],
+      "rationale": "该槽位统一承载源码中的序列分解预处理，将趋势提取与季节残差构造保留为同一个粗粒度组件。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "逐时间点特征维投影：d_model -> enc_in；时间长度和批大小不变",
+      "files": [
+        "embedding_tokenization.py"
+      ],
+      "source_location": "DLinearBackbone._build 中 self.input_proj = nn.Linear(self.d_model, self.enc_in)；DLinearBackbone.forward 中 x = self.input_proj(x)",
+      "input_spec": "x: Tensor，形状 [B, L, d_model]；attn_mask、tau、delta 可由接口接收但不参与计算",
+      "output_spec": "projected_x: Tensor，形状 [B, L, enc_in]",
+      "weight_mapping": {
+        "input_proj.weight": "原 DLinearBackbone.state_dict['input_proj.weight']",
+        "input_proj.bias": "原 DLinearBackbone.state_dict['input_proj.bias']"
+      },
+      "adapter_notes": [
+        "attn_mask、tau、delta 在源模型中均未使用；这里显式丢弃以保持接口兼容，不产生任何注意力或条件调制。",
+        "该投影是 DLinear 接口适配步骤，不构造 token embedding 或位置编码。"
+      ],
+      "rationale": "DLinear 不构造 token 序列，但必须在分解前把接口特征维 d_model 映射为实际时间序列通道 enc_in，因此该操作归入 embedding_tokenization 槽位。"
+    },
+    {
+      "name": "encoder",
+      "class_name": "Encoder",
+      "dimension": "季节与趋势双分支时间维线性映射：seq_len -> pred_len；输出通道维为 enc_in",
+      "files": [
+        "encoder.py"
+      ],
+      "source_location": "DLinearBackbone._build 中 Linear_Seasonal 和 Linear_Trend；DLinearBackbone.forward 中季节、趋势转置及两分支线性计算",
+      "input_spec": "(seasonal, trend)：每个 Tensor 的形状均为 [B, L, enc_in]",
+      "output_spec": "(seasonal_output, trend_output)：每个 Tensor 的形状均为 [B, enc_in, pred_len]",
+      "weight_mapping": {
+        "Linear_Seasonal.weight": "individual=False 时映射到原 DLinearBackbone.state_dict['Linear_Seasonal.weight']；individual=True 时按目标 Linear_Seasonal.{channel}.weight 映射到原 state_dict 的同名字典键",
+        "Linear_Seasonal.bias": "individual=False 时映射到原 DLinearBackbone.state_dict['Linear_Seasonal.bias']；individual=True 时按目标 Linear_Seasonal.{channel}.bias 映射到原 state_dict 的同名字典键",
+        "Linear_Trend.weight": "individual=False 时映射到原 DLinearBackbone.state_dict['Linear_Trend.weight']；individual=True 时按目标 Linear_Trend.{channel}.weight 映射到原 state_dict 的同名字典键",
+        "Linear_Trend.bias": "individual=False 时映射到原 DLinearBackbone.state_dict['Linear_Trend.bias']；individual=True 时按目标 Linear_Trend.{channel}.bias 映射到原 state_dict 的同名字典键"
+      },
+      "adapter_notes": [
+        "季节和趋势分支为并联关系，不进行分支间逐层交互。",
+        "两个输入先从 [B, L, enc_in] 重排为 [B, enc_in, L]，再沿最后一维执行 seq_len -> pred_len 线性映射。",
+        "individual=False 时季节与趋势各自共享全部通道；individual=True 时每个通道拥有独立的季节权重和趋势权重。",
+        "individual=True 分支完整覆盖源码中的逐通道 ModuleList 路径，没有将 individual 分支错误折叠为共享权重。"
+      ],
+      "rationale": "这是 DLinear 的主要预测计算骨干。源码没有注意力、卷积或 Transformer Encoder。"
+    },
+    {
+      "name": "decoder",
+      "class_name": "Decoder",
+      "dimension": "no_op",
+      "files": [
+        "decoder.py"
+      ],
+      "source_location": "源码中不存在显式解码器；DLinearBackbone.forward 仅返回线性预测结果和 None",
+      "input_spec": "(seasonal_output, trend_output)：两个 Tensor，形状均为 [B, enc_in, pred_len]",
+      "output_spec": "(seasonal_output, trend_output)：与输入逐元素、逐引用透传，形状不变",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "该组件没有参数，forward 对两个分支输出执行明确恒等透传。",
+        "为满足固定槽位装配要求，decoder 位于 encoder 与 postprocessing 之间，但不改变数值、形状、设备或梯度计算语义。",
+        "源码中的 None 注意力权重不进入该组件，也不会被伪装成解码结果。"
+      ],
+      "rationale": "预测由季节与趋势线性分支直接生成，不存在自回归、迭代或条件解码过程，因此显式 decoder 槽位为真实 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "加性融合与布局恢复：[B, enc_in, pred_len] -> [B, pred_len, enc_in]",
+      "files": [
+        "postprocessing.py"
+      ],
+      "source_location": "DLinearBackbone.forward 中 output = seasonal_output + trend_output 以及 output = output.permute(0, 2, 1)",
+      "input_spec": "(seasonal_output, trend_output)：两个 Tensor，形状均为 [B, enc_in, pred_len]",
+      "output_spec": "output: Tensor，形状 [B, pred_len, enc_in]",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "融合方式为 seasonal_output + trend_output 的逐元素加法。",
+        "加法后执行 permute(0, 2, 1)，从 [B, enc_in, pred_len] 恢复为公开接口布局 [B, pred_len, enc_in]。",
+        "不执行反归一化、裁剪、平滑或其他数值后处理。"
+      ],
+      "rationale": "该槽位负责融合两个线性预测分支并恢复时间序列输出布局，不引入额外网络参数或计算语义。"
+    }
+  ],
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "embedding_tokenization",
+      "input": "x: [B, L, d_model]",
+      "output": "projected_x: [B, L, enc_in]",
+      "adapter_note": "执行 input_proj；attn_mask、tau、delta 被明确忽略。该步骤逐时间点改变特征维，不改变 B 和 L。"
+    },
+    {
+      "order": 2,
+      "component": "preprocessing",
+      "input": "projected_x: [B, L, enc_in]",
+      "output": "(seasonal, trend): seasonal [B, L, enc_in], trend [B, L, enc_in]",
+      "adapter_note": "通过边界复制填充和 AvgPool1d 提取 trend；通过残差接线 seasonal = projected_x - trend 构造季节分量。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "(seasonal, trend): 两个张量均为 [B, L, enc_in]",
+      "output": "(seasonal_output, trend_output): 两个张量均为 [B, enc_in, pred_len]",
+      "adapter_note": "先将 seasonal 和 trend 重排为 [B, enc_in, L]，再沿时间维执行并联的 Linear_Seasonal 与 Linear_Trend。individual=False 使用共享线性层；individual=True 使用逐通道 ModuleList 权重并逐通道赋值输出。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "(seasonal_output, trend_output): 两个张量均为 [B, enc_in, pred_len]",
+      "output": "(seasonal_output, trend_output): 与输入相同",
+      "adapter_note": "真实 no_op 恒等透传；无参数、无重排、无加法，不执行自回归或迭代解码。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "(seasonal_output, trend_output): 两个张量均为 [B, enc_in, pred_len]",
+      "output": "output: [B, pred_len, enc_in]",
+      "adapter_note": "逐元素相加融合两个分支，然后 permute(0, 2, 1) 恢复输出布局。模型级接口最终返回 (output, None)，其中 None 表示无注意力权重。"
+    }
+  ],
+  "notes": "实现严格保留 DLinear 的计算顺序：输入投影、序列分解、季节/趋势并联线性预测、显式 no-op decoder、加性融合与布局恢复。源码默认 individual=False，individual=True 分支也已按原 ModuleList 权重命名和逐通道计算路径完整实现。所有可训练权重均直接对应原 DLinearBackbone.state_dict 键；preprocessing、decoder 和 postprocessing 无训练参数。未加入注意力、位置编码、实例归一化、反归一化、频域变换、输出裁剪、平滑或趋势二次叠加。一个边界注意事项是源码式移动平均仅在奇数 kernel_size 下可靠保持时间长度；偶数 kernel_size 可能导致趋势长度变为 L-1，组件会保留该计算结果并由 encoder 的 seq_len 检查显式报错，而不会补造未存在于源码中的填充或截断操作。"
+}

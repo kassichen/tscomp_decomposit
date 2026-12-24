@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "preprocessing",
+      "source_location": "Nonstationary_Transformer.py: Projector.forward, Model.forecast, Model.imputation, Model.anomaly_detection, Model.classification",
+      "description": "在进入编码器前执行任务相关的数据准备，并估计用于去平稳注意力的辅助参数。预测、异常检测使用每个样本每个变量的均值和方差进行标准化；插补使用掩码内观测值计算均值和标准差。分类任务不对编码器输入做标准化，只利用原始序列计算统计量。tau_learner 和 delta_learner 通过圆形卷积及 MLP 从原始序列和统计量估计 tau 与 delta；tau 先截断到 80 再取指数，delta 保留为长度 seq_len 的辅助序列。forecast 还将编码器末段历史值与全零预测区拼接为解码器输入。",
+      "stage": "主网络计算前的输入变换与去平稳因子估计",
+      "dimension": "时间维、变量维及辅助注意力参数维",
+      "input_spec": "x_enc: [B, S, E]；forecast/anomaly_detection/classification 的 mean_enc、std_enc: [B, 1, E]；imputation 的 mask: [B, S]；x_dec: [B, L_dec, E]",
+      "output_spec": "标准化 x_enc: [B, S, E]；mean_enc: [B, 1, E]；std_enc: [B, 1, E]；tau: [B, 1]；delta: [B, S]；forecast 的 x_dec_new: [B, label_len + pred_len, E]，其中前 label_len 项为编码器历史归一化值，后 pred_len 项为零",
+      "confidence": 0.99
+    },
+    {
+      "name": "embedding_tokenization",
+      "source_location": "Embed.py: TokenEmbedding, PositionalEmbedding, TemporalEmbedding, TimeFeatureEmbedding, DataEmbedding；Nonstationary_Transformer.py: Model.__init__, Model.forecast, Model.imputation, Model.anomaly_detection, Model.classification",
+      "description": "DataEmbedding 将原始变量序列转换为 d_model 维 token 表示：TokenEmbedding 使用核大小为 3 的圆形一维卷积在时间维提取变量值表示；PositionalEmbedding 添加固定正弦位置编码；当存在时间标记时，TemporalEmbedding 或 TimeFeatureEmbedding 提供时间信息；三者相加后应用 dropout。无时间标记时仅使用数值和位置嵌入。forecast 的编码器与解码器分别使用 DataEmbedding；其他任务只实例化并使用编码器嵌入。",
+      "stage": "原始序列到内部 token/representation 的转换",
+      "dimension": "输入变量维、模型维、时间位置维和时间特征维",
+      "input_spec": "编码输入 x_enc: [B, S, E]；可选 x_mark_enc: [B, S, M_mark]；解码输入 x_dec_new: [B, label_len + pred_len, E]；可选 x_mark_dec: [B, label_len + pred_len, M_mark]",
+      "output_spec": "编码 token: [B, S, d_model]；forecast 解码 token: [B, label_len + pred_len, d_model]",
+      "confidence": 0.99
+    },
+    {
+      "name": "encoder",
+      "source_location": "Transformer_EncDec.py: AttentionLayer, EncoderLayer, Encoder；SelfAttention_Family.py: DSAttention；Nonstationary_Transformer.py: Model.__init__ 和各任务的 forward 路径",
+      "description": "编码器由 e_layers 个 EncoderLayer 串联。每层先通过多头 DSAttention 进行序列编码：注意力分数计算为 queries 与 keys 的点积乘以 tau 后再加 delta，即 score = (QK^T) * tau + delta，随后乘缩放系数并执行 softmax；无额外注意力掩码时，encoder 使用非因果的全可见注意力。每层随后包含残差、LayerNorm、ReLU/GELU 前馈网络以及由 1x1 卷积实现的通道扩展和压缩。编码器末端再应用 LayerNorm。编码结果供预测任务的解码器交叉注意力使用，或经任务头直接输出。",
+      "stage": "主编码主干",
+      "dimension": "批次维、序列维、多头维和模型维",
+      "input_spec": "编码 token: [B, S, d_model]；tau: [B, 1]；delta: [B, S]；attn_mask=None",
+      "output_spec": "编码状态 enc_out: [B, S, d_model]； attentions 为各层注意力输出的列表，当前配置 output_attention=False，因此各元素为 None",
+      "confidence": 0.99
+    },
+    {
+      "name": "decoder",
+      "source_location": "Transformer_EncDec.py: DecoderLayer, Decoder；SelfAttention_Family.py: DSAttention；Nonstationary_Transformer.py: Model.__init__ 的 forecast 条件分支和 Model.forecast",
+      "description": "仅在 long_term_forecast 和 short_term_forecast 任务中实例化显式解码器。每个 DecoderLayer 先执行因果掩码的 DSAttention 自注意力，再使用编码器输出作为 key/value 执行带 delta 的交叉注意力，之后经过残差、LayerNorm 和卷积前馈网络。解码器末端执行 LayerNorm，并通过线性投影从 d_model 映射到 c_out。对于 imputation、anomaly_detection 和 classification，源码不存在对应解码阶段，因此在这些任务中为 no_op。",
+      "stage": "显式解码阶段",
+      "dimension": "批次维、查询序列维、编码序列维、多头维和模型维",
+      "input_spec": "解码 token: [B, label_len + pred_len, d_model]；cross/enc_out: [B, S, d_model]；tau: [B, 1]；delta: [B, S]；x_mask=None；cross_mask=None",
+      "output_spec": "解码隐藏状态: [B, label_len + pred_len, d_model]；投影后输出: [B, label_len + pred_len, c_out]。对非预测任务输出为 no_op",
+      "confidence": 0.98
+    },
+    {
+      "name": "postprocessing",
+      "source_location": "Nonstationary_Transformer.py: Model.forward, Model.forecast, Model.imputation, Model.anomaly_detection, Model.classification",
+      "description": "预测和插补、异常检测路径将标准化空间中的结果乘回各自标准差并加回均值，以恢复原始数据尺度。forecast 最终裁剪为最后 pred_len 个时间步。classification 路径不执行反归一化，而是对编码表示应用 GELU、dropout，并利用 x_mark_enc 的末维掩码将填充位置置零，随后展平序列与模型维并通过线性层产生类别 logits。",
+      "stage": "任务输出投影、反归一化、掩码、裁剪与重排",
+      "dimension": "输出时间维、变量维或类别维",
+      "input_spec": "forecast 解码投影输出: [B, label_len + pred_len, c_out]，mean_enc/std_enc: [B, 1, E]；imputation/anomaly_detection 编码输出: [B, S, d_model]，mean_enc/std_enc: [B, 1, E]；classification 编码输出: [B, S, d_model]、x_mark_enc: [B, S, M_mark]",
+      "output_spec": "forecast: [B, pred_len, E]；imputation: [B, S, E]；anomaly_detection: [B, S, E]；classification logits: [B, num_class]",
+      "confidence": 0.99
+    }
+  ],
+  "forward_walkthrough": "1. Model.forward 根据 task_name 选择预测、插补、异常检测或分类路径。2. 输入准备阶段保存 x_raw；预测、异常检测和分类计算时间维均值/标准差，插补计算掩码内均值/标准差。预测和异常检测将 x_enc 标准化，插补将缺失位置置零后标准化，分类保留原始 x_enc 作为编码输入。3. tau_learner 和 delta_learner 分别从 x_raw 与统计量生成 tau=[B,1] 和 delta=[B,S]；tau 经 clamp(max=80) 和 exp 得到正值。4. forecast 额外拼接编码器最后 label_len 个归一化历史值与 pred_len 个零值，形成 x_dec_new。5. DataEmbedding 通过圆形卷积值嵌入、固定位置嵌入及可选时间嵌入生成编码 token；forecast 的解码 token 通过独立 DataEmbedding 生成。6. EncoderLayer 堆叠执行 DSAttention、归一化、卷积前馈网络和残差连接。DSAttention 以 (QK^T)*tau+delta 构造未缩放分数，再执行缩放、softmax 和数值聚合；编码器使用非因果注意力，最终得到 [B,S,d_model] 的 enc_out。7. 仅预测任务继续进入 Decoder：因果 DSAttention 自注意力、带 tau 和 delta 的编码器—解码器交叉注意力、归一化、卷积前馈网络和末端投影。插补、异常检测和分类无解码器，均为 decoder no_op。8. 预测、插补和异常检测结果反归一化；预测再裁剪最后 pred_len 步。分类则执行 GELU、dropout、时间标记掩码、展平和类别线性投影。",
+  "summary": "该模型是一个基于去平稳注意力的编码器—解码器时间序列模型。核心非平稳机制并非独立分解或趋势恢复，而是由 tau_learner 和 delta_learner 从原始序列及归一化统计量估计动态参数，并在 DSAttention 中通过 (QK^T)*tau+delta 调制注意力分数。输入侧包含实例归一化、圆形卷积 token 化、位置编码和时间编码；编码器由 DSAttention 与卷积前馈层堆叠而成。预测任务具备显式因果自注意力—交叉注意力解码器，插补、异常检测和分类则直接基于编码表示输出。源文件中的非预测任务没有显式解码器，不能将其预测头误记为解码阶段。"
+}

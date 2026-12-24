@@ -1,0 +1,428 @@
+{
+  "model_key": "informer",
+  "model": "INFORMER",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\informer_20261218_173402",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 77,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 44,
+    "mapped_component_tensors": 42,
+    "unmapped_component_tensors": 2
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "按时间维和特征维执行逐样本、逐变量均值-方差归一化；仅 short_term_forecast 启用",
+      "files": [
+        "preprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "DataEmbedding",
+      "dimension": "将变量维度映射到 d_model，并在序列 token 维度叠加位置及可选时间标记",
+      "files": [
+        "embedding_tokenization.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 3,
+        "mapped_params": 3,
+        "declared_entries": 6,
+        "declared_missing": [
+          "enc_embedding.value_embedding.tokenConv.weight<-enc_embedding.value_embedding.tokenConv.weight",
+          "enc_embedding.position_embedding.pe<-enc_embedding.position_embedding.pe",
+          "enc_embedding.temporal_embedding.*<-enc_embedding.temporal_embedding.*",
+          "dec_embedding.value_embedding.tokenConv.weight<-dec_embedding.value_embedding.tokenConv.weight",
+          "dec_embedding.position_embedding.pe<-dec_embedding.position_embedding.pe",
+          "dec_embedding.temporal_embedding.*<-dec_embedding.temporal_embedding.*"
+        ],
+        "fallback_used": [
+          "value_embedding.tokenConv.weight<-enc_embedding.value_embedding.tokenConv.weight",
+          "position_embedding.pe<-enc_embedding.position_embedding.pe",
+          "temporal_embedding.embed.weight<-enc_embedding.temporal_embedding.embed.weight"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "EncoderComponent",
+      "dimension": "d_model 隐空间中的 ProbAttention 自注意力、逐位置前馈残差和可选时间长度蒸馏",
+      "files": [
+        "encoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 41,
+        "mapped_params": 39,
+        "declared_entries": 11,
+        "declared_missing": [
+          "encoder.attn_layers.*.attention.query_projection.*<-encoder.attn_layers.*.attention.query_projection.*",
+          "encoder.attn_layers.*.attention.key_projection.*<-encoder.attn_layers.*.attention.key_projection.*",
+          "encoder.attn_layers.*.attention.value_projection.*<-encoder.attn_layers.*.attention.value_projection.*",
+          "encoder.attn_layers.*.attention.out_projection.*<-encoder.attn_layers.*.attention.out_projection.*",
+          "encoder.attn_layers.*.conv1.*<-encoder.attn_layers.*.conv1.*",
+          "encoder.attn_layers.*.conv2.*<-encoder.attn_layers.*.conv2.*",
+          "encoder.attn_layers.*.norm1.*<-encoder.attn_layers.*.norm1.*",
+          "encoder.attn_layers.*.norm2.*<-encoder.attn_layers.*.norm2.*",
+          "encoder.conv_layers.*.downConv.*<-encoder.conv_layers.*.downConv.*",
+          "encoder.conv_layers.*.norm.*<-encoder.conv_layers.*.norm.*",
+          "encoder.norm.*<-encoder.norm.*"
+        ],
+        "fallback_used": [
+          "attn_layers.0.attention.query_projection.weight<-encoder.attn_layers.0.attention.query_projection.weight",
+          "attn_layers.0.attention.query_projection.bias<-encoder.attn_layers.0.attention.query_projection.bias",
+          "attn_layers.0.attention.key_projection.weight<-encoder.attn_layers.0.attention.key_projection.weight",
+          "attn_layers.0.attention.key_projection.bias<-encoder.attn_layers.0.attention.key_projection.bias",
+          "attn_layers.0.attention.value_projection.weight<-encoder.attn_layers.0.attention.value_projection.weight",
+          "attn_layers.0.attention.value_projection.bias<-encoder.attn_layers.0.attention.value_projection.bias",
+          "attn_layers.0.attention.out_projection.weight<-encoder.attn_layers.0.attention.out_projection.weight",
+          "attn_layers.0.attention.out_projection.bias<-encoder.attn_layers.0.attention.out_projection.bias",
+          "attn_layers.0.conv1.weight<-encoder.attn_layers.0.conv1.weight",
+          "attn_layers.0.conv1.bias<-encoder.attn_layers.0.conv1.bias",
+          "attn_layers.0.conv2.weight<-encoder.attn_layers.0.conv2.weight",
+          "attn_layers.0.conv2.bias<-encoder.attn_layers.0.conv2.bias",
+          "attn_layers.0.norm1.weight<-encoder.attn_layers.0.norm1.weight",
+          "attn_layers.0.norm1.bias<-encoder.attn_layers.0.norm1.bias",
+          "attn_layers.0.norm2.weight<-encoder.attn_layers.0.norm2.weight",
+          "attn_layers.0.norm2.bias<-encoder.attn_layers.0.norm2.bias",
+          "attn_layers.1.attention.query_projection.weight<-encoder.attn_layers.1.attention.query_projection.weight",
+          "attn_layers.1.attention.query_projection.bias<-encoder.attn_layers.1.attention.query_projection.bias",
+          "attn_layers.1.attention.key_projection.weight<-encoder.attn_layers.1.attention.key_projection.weight",
+          "attn_layers.1.attention.key_projection.bias<-encoder.attn_layers.1.attention.key_projection.bias",
+          "attn_layers.1.attention.value_projection.weight<-encoder.attn_layers.1.attention.value_projection.weight",
+          "attn_layers.1.attention.value_projection.bias<-encoder.attn_layers.1.attention.value_projection.bias",
+          "attn_layers.1.attention.out_projection.weight<-encoder.attn_layers.1.attention.out_projection.weight",
+          "attn_layers.1.attention.out_projection.bias<-encoder.attn_layers.1.attention.out_projection.bias",
+          "attn_layers.1.conv1.weight<-encoder.attn_layers.1.conv1.weight",
+          "attn_layers.1.conv1.bias<-encoder.attn_layers.1.conv1.bias",
+          "attn_layers.1.conv2.weight<-encoder.attn_layers.1.conv2.weight",
+          "attn_layers.1.conv2.bias<-encoder.attn_layers.1.conv2.bias",
+          "attn_layers.1.norm1.weight<-encoder.attn_layers.1.norm1.weight",
+          "attn_layers.1.norm1.bias<-encoder.attn_layers.1.norm1.bias",
+          "attn_layers.1.norm2.weight<-encoder.attn_layers.1.norm2.weight",
+          "attn_layers.1.norm2.bias<-encoder.attn_layers.1.norm2.bias",
+          "conv_layers.0.downConv.weight<-encoder.conv_layers.0.downConv.weight",
+          "conv_layers.0.downConv.bias<-encoder.conv_layers.0.downConv.bias",
+          "conv_layers.0.norm.weight<-encoder.conv_layers.0.norm.weight",
+          "conv_layers.0.norm.bias<-encoder.conv_layers.0.norm.bias",
+          "conv_layers.0.norm.running_mean<-encoder.conv_layers.0.norm.running_mean",
+          "conv_layers.0.norm.running_var<-encoder.conv_layers.0.norm.running_var",
+          "conv_layers.0.norm.num_batches_tracked<-encoder.conv_layers.0.norm.num_batches_tracked"
+        ],
+        "unmapped": [
+          "norm.weight",
+          "norm.bias"
+        ]
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "DecoderComponent; IdentityDecoder",
+      "dimension": "解码 token 的因果自注意力、与编码记忆的交叉注意力、逐位置前馈残差和最终输出投影",
+      "files": [
+        "decoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 15,
+        "declared_missing": [
+          "decoder.layers.*.self_attention.query_projection.*<-decoder.layers.*.self_attention.query_projection.*",
+          "decoder.layers.*.self_attention.key_projection.*<-decoder.layers.*.self_attention.key_projection.*",
+          "decoder.layers.*.self_attention.value_projection.*<-decoder.layers.*.self_attention.value_projection.*",
+          "decoder.layers.*.self_attention.out_projection.*<-decoder.layers.*.self_attention.out_projection.*",
+          "decoder.layers.*.cross_attention.query_projection.*<-decoder.layers.*.cross_attention.query_projection.*",
+          "decoder.layers.*.cross_attention.key_projection.*<-decoder.layers.*.cross_attention.key_projection.*",
+          "decoder.layers.*.cross_attention.value_projection.*<-decoder.layers.*.cross_attention.value_projection.*",
+          "decoder.layers.*.cross_attention.out_projection.*<-decoder.layers.*.cross_attention.out_projection.*",
+          "decoder.layers.*.conv1.*<-decoder.layers.*.conv1.*",
+          "decoder.layers.*.conv2.*<-decoder.layers.*.conv2.*",
+          "decoder.layers.*.norm1.*<-decoder.layers.*.norm1.*",
+          "decoder.layers.*.norm2.*<-decoder.layers.*.norm2.*",
+          "decoder.layers.*.norm3.*<-decoder.layers.*.norm3.*",
+          "decoder.norm.*<-decoder.norm.*",
+          "decoder.projection.*<-decoder.projection.*"
+        ],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "任务特定线性输出头、短期预测反归一化、预测时间步裁剪和分类展平",
+      "files": [
+        "postprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 2,
+        "declared_missing": [
+          "postprocessing.projection.weight<-projection.weight",
+          "postprocessing.projection.bias<-projection.bias"
+        ],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=long_term_forecast",
+      "output": "x_enc_processed=x_enc, mean_enc=None, std_enc=None",
+      "adapter_note": "恒等透传。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc_processed [B,L_enc,E], x_mark_enc [B,L_enc,T]",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "使用 enc_embedding；数值、时间和位置三条信息路径相加后 Dropout。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "若 distil=true，encoder_hidden 的时间长度可能小于 L_enc。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "x_dec [B,L_dec,dec_in], x_mark_dec [B,L_dec,T]",
+      "output": "decoder_embedding [B,L_dec,d_model]",
+      "adapter_note": "使用与 enc_embedding 参数独立的 dec_embedding。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "decoder_embedding [B,L_dec,d_model], cross=encoder_hidden [B,L_enc_out,d_model]",
+      "output": "decoded_output [B,L_dec,c_out]",
+      "adapter_note": "因果自注意力和非因果交叉注意力采用并联到残差主路径，最终投影到 c_out。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "decoded_output [B,L_dec,c_out]",
+      "output": "forecast [B,pred_len,c_out]",
+      "adapter_note": "长期预测仅裁剪最后 pred_len 个时间步。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=short_term_forecast",
+      "output": "x_enc_normalized [B,L_enc,E], mean_enc [B,1,E], std_enc [B,1,E]",
+      "adapter_note": "统计量沿时间维计算并 detach。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc_normalized [B,L_enc,E], x_mark_enc [B,L_enc,T]",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "仅编码器输入被归一化；原始实现不归一化 x_dec。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "可选用蒸馏卷积压缩时间长度。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "x_dec [B,L_dec,dec_in], x_mark_dec [B,L_dec,T]",
+      "output": "decoder_embedding [B,L_dec,d_model]",
+      "adapter_note": "x_dec 保持原始尺度。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "decoder_embedding [B,L_dec,d_model], cross=encoder_hidden [B,L_enc_out,d_model]",
+      "output": "decoded_output [B,L_dec,c_out]",
+      "adapter_note": "与长期预测相同。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "decoded_output [B,L_dec,c_out], mean_enc [B,1,E], std_enc [B,1,E]",
+      "output": "forecast [B,pred_len,c_out]",
+      "adapter_note": "先执行 decoded_output * std_enc + mean_enc，再裁剪最后 pred_len 步。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=imputation",
+      "output": "x_enc_processed=x_enc, mean_enc=None, std_enc=None",
+      "adapter_note": "恒等透传。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B,L_enc,E], x_mark_enc [B,L_enc,T]",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "使用 enc_embedding。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "插补任务不启用 forecast 蒸馏。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "decoder-side input unavailable",
+      "output": "no decoder embedding",
+      "adapter_note": "插补路径不创建或调用 dec_embedding。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "encoder_hidden [B,L_enc_out,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "真实恒等 no-op；输出不参与插补预测。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "encoder_hidden [B,L_enc_out,d_model]",
+      "output": "imputed [B,L_enc_out,c_out]",
+      "adapter_note": "Linear(d_model,c_out) 直接投影编码器输出；原始 mask 参数不被 Informer 的 imputation 方法使用。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=anomaly_detection",
+      "output": "x_enc_processed=x_enc, mean_enc=None, std_enc=None",
+      "adapter_note": "恒等透传。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B,L_enc,E], x_mark=None",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "只叠加数值嵌入和位置编码。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "异常检测路径不启用 forecast 蒸馏。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "decoder-side input unavailable",
+      "output": "no decoder embedding",
+      "adapter_note": "异常检测路径不创建或调用 dec_embedding。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "encoder_hidden [B,L_enc_out,d_model]",
+      "output": "encoder_hidden [B,L_enc_out,d_model]",
+      "adapter_note": "真实恒等 no-op；输出不参与异常检测预测。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "encoder_hidden [B,L_enc_out,d_model]",
+      "output": "reconstruction [B,L_enc_out,c_out]",
+      "adapter_note": "Linear(d_model,c_out) 直接投影编码器输出。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B,L_enc,E], task_name=classification",
+      "output": "x_enc_processed=x_enc, mean_enc=None, std_enc=None",
+      "adapter_note": "恒等透传。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B,L_enc,E], x_mark=None",
+      "output": "encoder_embedding [B,L_enc,d_model]",
+      "adapter_note": "分类路径不使用时间嵌入，仅使用数值嵌入和位置编码。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoder_embedding [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc,d_model]",
+      "adapter_note": "分类路径不启用 forecast 蒸馏，因此长度保持 L_enc。"
+    },
+    {
+      "order": 4,
+      "component": "embedding_tokenization",
+      "input": "decoder-side input unavailable",
+      "output": "no decoder embedding",
+      "adapter_note": "分类路径不创建或调用 dec_embedding。"
+    },
+    {
+      "order": 5,
+      "component": "decoder",
+      "input": "encoder_hidden [B,L_enc,d_model]",
+      "output": "encoder_hidden [B,L_enc,d_model]",
+      "adapter_note": "真实恒等 no-op；输出不参与分类。"
+    },
+    {
+      "order": 6,
+      "component": "postprocessing",
+      "input": "encoder_hidden [B,L_enc,d_model], x_mark_enc [B,L_enc]",
+      "output": "classification logits [B,num_class]",
+      "adapter_note": "执行 GELU、Dropout、x_mark_enc.unsqueeze(-1) 填充屏蔽、B*L*d_model 到 B*(L*d_model) 的重排以及分类 Linear。"
+    }
+  ],
+  "notes": "实现严格对应原 Informer 的五个固定槽位。preprocessing 是唯一跨槽位旁路状态的来源：短期预测的 mean_enc/std_enc 从 preprocessing 直接传给 postprocessing。decoder 的非预测路径使用 IdentityDecoder 做真实恒等透传，不创建虚假网络参数；相应地，这些任务下的组装模型不会包含原源码中虽被构造但从未调用的 decoder 权重，checkpoint 加载时应忽略这些未使用参数。encoder、decoder 和 embedding 的参数路径按原始 Model 属性名保留，postprocessing.projection 需要从原始 projection.* 重命名映射。为避免依赖原项目未提供的 utils.masking 和 reformer_pytorch，encoder.py 内实现了 ProbAttention 所需的稀疏采样和因果掩码，且没有注入 FullAttention、DSAttention、ReformerLayer、TwoStageAttentionLayer、inverted embedding、wo_pos embedding 或 patch embedding。源码中的 x_dec 仅在预测任务使用；插补、异常检测和分类路径均要求 x_dec/x_mark_dec 为可忽略的占位参数。短期预测反归一化沿用原实现的特征维广播语义，因此配置应满足 c_out == enc_in。"
+}

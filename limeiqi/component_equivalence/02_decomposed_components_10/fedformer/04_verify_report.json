@@ -1,0 +1,388 @@
+{
+  "model_key": "fedformer",
+  "model": "FEDFORMER",
+  "granularity": "coarse",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\fedformer_20261218_173416",
+  "native_output_shape": [
+    2,
+    24,
+    7
+  ],
+  "native_state_dict_keys": 59,
+  "fixed_slots_expected": [
+    "preprocessing",
+    "embedding_tokenization",
+    "encoder",
+    "decoder",
+    "postprocessing"
+  ],
+  "missing_slots": [],
+  "component_count": 5,
+  "all_loaded": true,
+  "all_instantiated": true,
+  "weight_summary": {
+    "total_component_tensors": 59,
+    "mapped_component_tensors": 59,
+    "unmapped_component_tensors": 0
+  },
+  "components": {
+    "preprocessing": {
+      "name": "preprocessing",
+      "slot": "preprocessing",
+      "class_name": "components.preprocessing.Preprocessing",
+      "dimension": "batch, time, variable",
+      "files": [
+        "components/preprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 0,
+        "declared_missing": [],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "embedding_tokenization": {
+      "name": "embedding_tokenization",
+      "slot": "embedding_tokenization",
+      "class_name": "components.embedding_tokenization.EmbeddingTokenization",
+      "dimension": "batch, time, hidden",
+      "files": [
+        "components/embedding_tokenization.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 6,
+        "mapped_params": 6,
+        "declared_entries": 12,
+        "declared_missing": [
+          "enc_embedding.temporal_embedding.hour_embed.weight<-enc_embedding.temporal_embedding.hour_embed.weight when embed_type != timeF",
+          "enc_embedding.temporal_embedding.weekday_embed.weight<-enc_embedding.temporal_embedding.weekday_embed.weight when embed_type != timeF",
+          "enc_embedding.temporal_embedding.day_embed.weight<-enc_embedding.temporal_embedding.day_embed.weight when embed_type != timeF",
+          "enc_embedding.temporal_embedding.month_embed.weight<-enc_embedding.temporal_embedding.month_embed.weight when embed_type != timeF",
+          "enc_embedding.temporal_embedding.embed.weight<-enc_embedding.temporal_embedding.embed.weight when embed_type == timeF",
+          "dec_embedding.temporal_embedding.hour_embed.weight<-dec_embedding.temporal_embedding.hour_embed.weight when embed_type != timeF",
+          "dec_embedding.temporal_embedding.weekday_embed.weight<-dec_embedding.temporal_embedding.weekday_embed.weight when embed_type != timeF",
+          "dec_embedding.temporal_embedding.day_embed.weight<-dec_embedding.temporal_embedding.day_embed.weight when embed_type != timeF",
+          "dec_embedding.temporal_embedding.month_embed.weight<-dec_embedding.temporal_embedding.month_embed.weight when embed_type != timeF",
+          "dec_embedding.temporal_embedding.embed.weight<-dec_embedding.temporal_embedding.embed.weight when embed_type == timeF"
+        ],
+        "fallback_used": [
+          "enc_embedding.position_embedding.pe==enc_embedding.position_embedding.pe",
+          "enc_embedding.temporal_embedding.embed.weight==enc_embedding.temporal_embedding.embed.weight",
+          "dec_embedding.position_embedding.pe==dec_embedding.position_embedding.pe",
+          "dec_embedding.temporal_embedding.embed.weight==dec_embedding.temporal_embedding.embed.weight"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "encoder": {
+      "name": "encoder",
+      "slot": "encoder",
+      "class_name": "components.encoder.EncoderSlot",
+      "dimension": "batch, time, hidden, attention-head",
+      "files": [
+        "components/encoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 26,
+        "mapped_params": 26,
+        "declared_entries": 18,
+        "declared_missing": [
+          "encoder.attn_layers.*.attention.query_projection.weight<-encoder.attn_layers.*.attention.query_projection.weight",
+          "encoder.attn_layers.*.attention.query_projection.bias<-encoder.attn_layers.*.attention.query_projection.bias",
+          "encoder.attn_layers.*.attention.key_projection.weight<-encoder.attn_layers.*.attention.key_projection.weight",
+          "encoder.attn_layers.*.attention.key_projection.bias<-encoder.attn_layers.*.attention.key_projection.bias",
+          "encoder.attn_layers.*.attention.value_projection.weight<-encoder.attn_layers.*.attention.value_projection.weight",
+          "encoder.attn_layers.*.attention.value_projection.bias<-encoder.attn_layers.*.attention.value_projection.bias",
+          "encoder.attn_layers.*.attention.out_projection.weight<-encoder.attn_layers.*.attention.out_projection.weight",
+          "encoder.attn_layers.*.attention.out_projection.bias<-encoder.attn_layers.*.attention.out_projection.bias",
+          "encoder.attn_layers.*.attention.inner_correlation.weights1<-encoder.attn_layers.*.attention.inner_correlation.weights1 for Fourier version",
+          "encoder.attn_layers.*.attention.inner_correlation.weights2<-encoder.attn_layers.*.attention.inner_correlation.weights2 for Fourier version",
+          "encoder.attn_layers.*.attention.inner_correlation.Lk0.weight<-encoder.attn_layers.*.attention.inner_correlation.Lk0.weight for Wavelets version",
+          "encoder.attn_layers.*.attention.inner_correlation.Lk1.weight<-encoder.attn_layers.*.attention.inner_correlation.Lk1.weight for Wavelets version",
+          "encoder.attn_layers.*.attention.inner_correlation.MWT_CZ.*.A.weights1<-encoder.attn_layers.*.attention.inner_correlation.MWT_CZ.*.A.weights1 for Wavelets version",
+          "encoder.attn_layers.*.attention.inner_correlation.MWT_CZ.*.A.weights2<-encoder.attn_layers.*.attention.inner_correlation.MWT_CZ.*.A.weights2 for Wavelets version",
+          "encoder.attn_layers.*.conv1.weight<-encoder.attn_layers.*.conv1.weight",
+          "encoder.attn_layers.*.conv2.weight<-encoder.attn_layers.*.conv2.weight"
+        ],
+        "fallback_used": [
+          "encoder.attn_layers.0.attention.inner_correlation.weights1==encoder.attn_layers.0.attention.inner_correlation.weights1",
+          "encoder.attn_layers.0.attention.inner_correlation.weights2==encoder.attn_layers.0.attention.inner_correlation.weights2",
+          "encoder.attn_layers.0.attention.query_projection.weight==encoder.attn_layers.0.attention.query_projection.weight",
+          "encoder.attn_layers.0.attention.query_projection.bias==encoder.attn_layers.0.attention.query_projection.bias",
+          "encoder.attn_layers.0.attention.key_projection.weight==encoder.attn_layers.0.attention.key_projection.weight",
+          "encoder.attn_layers.0.attention.key_projection.bias==encoder.attn_layers.0.attention.key_projection.bias",
+          "encoder.attn_layers.0.attention.value_projection.weight==encoder.attn_layers.0.attention.value_projection.weight",
+          "encoder.attn_layers.0.attention.value_projection.bias==encoder.attn_layers.0.attention.value_projection.bias",
+          "encoder.attn_layers.0.attention.out_projection.weight==encoder.attn_layers.0.attention.out_projection.weight",
+          "encoder.attn_layers.0.attention.out_projection.bias==encoder.attn_layers.0.attention.out_projection.bias",
+          "encoder.attn_layers.0.conv1.weight==encoder.attn_layers.0.conv1.weight",
+          "encoder.attn_layers.0.conv2.weight==encoder.attn_layers.0.conv2.weight",
+          "encoder.attn_layers.1.attention.inner_correlation.weights1==encoder.attn_layers.1.attention.inner_correlation.weights1",
+          "encoder.attn_layers.1.attention.inner_correlation.weights2==encoder.attn_layers.1.attention.inner_correlation.weights2",
+          "encoder.attn_layers.1.attention.query_projection.weight==encoder.attn_layers.1.attention.query_projection.weight",
+          "encoder.attn_layers.1.attention.query_projection.bias==encoder.attn_layers.1.attention.query_projection.bias",
+          "encoder.attn_layers.1.attention.key_projection.weight==encoder.attn_layers.1.attention.key_projection.weight",
+          "encoder.attn_layers.1.attention.key_projection.bias==encoder.attn_layers.1.attention.key_projection.bias",
+          "encoder.attn_layers.1.attention.value_projection.weight==encoder.attn_layers.1.attention.value_projection.weight",
+          "encoder.attn_layers.1.attention.value_projection.bias==encoder.attn_layers.1.attention.value_projection.bias",
+          "encoder.attn_layers.1.attention.out_projection.weight==encoder.attn_layers.1.attention.out_projection.weight",
+          "encoder.attn_layers.1.attention.out_projection.bias==encoder.attn_layers.1.attention.out_projection.bias",
+          "encoder.attn_layers.1.conv1.weight==encoder.attn_layers.1.conv1.weight",
+          "encoder.attn_layers.1.conv2.weight==encoder.attn_layers.1.conv2.weight"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "decoder": {
+      "name": "decoder",
+      "slot": "decoder",
+      "class_name": "components.decoder.DecoderSlot",
+      "dimension": "batch, time, hidden, output-variable",
+      "files": [
+        "components/decoder.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 27,
+        "mapped_params": 27,
+        "declared_entries": 33,
+        "declared_missing": [
+          "decoder.layers.*.self_attention.query_projection.weight<-decoder.layers.*.self_attention.query_projection.weight",
+          "decoder.layers.*.self_attention.query_projection.bias<-decoder.layers.*.self_attention.query_projection.bias",
+          "decoder.layers.*.self_attention.key_projection.weight<-decoder.layers.*.self_attention.key_projection.weight",
+          "decoder.layers.*.self_attention.key_projection.bias<-decoder.layers.*.self_attention.key_projection.bias",
+          "decoder.layers.*.self_attention.value_projection.weight<-decoder.layers.*.self_attention.value_projection.weight",
+          "decoder.layers.*.self_attention.value_projection.bias<-decoder.layers.*.self_attention.value_projection.bias",
+          "decoder.layers.*.self_attention.out_projection.weight<-decoder.layers.*.self_attention.out_projection.weight",
+          "decoder.layers.*.self_attention.out_projection.bias<-decoder.layers.*.self_attention.out_projection.bias",
+          "decoder.layers.*.cross_attention.query_projection.weight<-decoder.layers.*.cross_attention.query_projection.weight",
+          "decoder.layers.*.cross_attention.query_projection.bias<-decoder.layers.*.cross_attention.query_projection.bias",
+          "decoder.layers.*.cross_attention.key_projection.weight<-decoder.layers.*.cross_attention.key_projection.weight",
+          "decoder.layers.*.cross_attention.key_projection.bias<-decoder.layers.*.cross_attention.key_projection.bias",
+          "decoder.layers.*.cross_attention.value_projection.weight<-decoder.layers.*.cross_attention.value_projection.weight",
+          "decoder.layers.*.cross_attention.value_projection.bias<-decoder.layers.*.cross_attention.value_projection.bias",
+          "decoder.layers.*.cross_attention.out_projection.weight<-decoder.layers.*.cross_attention.out_projection.weight",
+          "decoder.layers.*.cross_attention.out_projection.bias<-decoder.layers.*.cross_attention.out_projection.bias",
+          "decoder.layers.*.self_attention.inner_correlation.weights1<-decoder.layers.*.self_attention.inner_correlation.weights1 for Fourier version",
+          "decoder.layers.*.self_attention.inner_correlation.weights2<-decoder.layers.*.self_attention.inner_correlation.weights2 for Fourier version",
+          "decoder.layers.*.cross_attention.inner_correlation.weights1<-decoder.layers.*.cross_attention.inner_correlation.weights1 for Fourier version",
+          "decoder.layers.*.cross_attention.inner_correlation.weights2<-decoder.layers.*.cross_attention.inner_correlation.weights2 for Fourier version",
+          "decoder.layers.*.self_attention.inner_correlation.Lk0.weight<-decoder.layers.*.self_attention.inner_correlation.Lk0.weight for Wavelets version",
+          "decoder.layers.*.self_attention.inner_correlation.Lk1.weight<-decoder.layers.*.self_attention.inner_correlation.Lk1.weight for Wavelets version",
+          "decoder.layers.*.cross_attention.inner_correlation.Lq.weight<-decoder.layers.*.cross_attention.inner_correlation.Lq.weight for Wavelets version",
+          "decoder.layers.*.cross_attention.inner_correlation.Lk.weight<-decoder.layers.*.cross_attention.inner_correlation.Lk.weight for Wavelets version",
+          "decoder.layers.*.cross_attention.inner_correlation.Lv.weight<-decoder.layers.*.cross_attention.inner_correlation.Lv.weight for Wavelets version",
+          "decoder.layers.*.cross_attention.inner_correlation.out.weight<-decoder.layers.*.cross_attention.inner_correlation.out.weight for Wavelets version",
+          "decoder.layers.*.conv1.weight<-decoder.layers.*.conv1.weight",
+          "decoder.layers.*.conv2.weight<-decoder.layers.*.conv2.weight",
+          "decoder.layers.*.projection.weight<-decoder.layers.*.projection.weight"
+        ],
+        "fallback_used": [
+          "decoder.layers.0.self_attention.inner_correlation.weights1==decoder.layers.0.self_attention.inner_correlation.weights1",
+          "decoder.layers.0.self_attention.inner_correlation.weights2==decoder.layers.0.self_attention.inner_correlation.weights2",
+          "decoder.layers.0.self_attention.query_projection.weight==decoder.layers.0.self_attention.query_projection.weight",
+          "decoder.layers.0.self_attention.query_projection.bias==decoder.layers.0.self_attention.query_projection.bias",
+          "decoder.layers.0.self_attention.key_projection.weight==decoder.layers.0.self_attention.key_projection.weight",
+          "decoder.layers.0.self_attention.key_projection.bias==decoder.layers.0.self_attention.key_projection.bias",
+          "decoder.layers.0.self_attention.value_projection.weight==decoder.layers.0.self_attention.value_projection.weight",
+          "decoder.layers.0.self_attention.value_projection.bias==decoder.layers.0.self_attention.value_projection.bias",
+          "decoder.layers.0.self_attention.out_projection.weight==decoder.layers.0.self_attention.out_projection.weight",
+          "decoder.layers.0.self_attention.out_projection.bias==decoder.layers.0.self_attention.out_projection.bias",
+          "decoder.layers.0.cross_attention.inner_correlation.weights1==decoder.layers.0.cross_attention.inner_correlation.weights1",
+          "decoder.layers.0.cross_attention.inner_correlation.weights2==decoder.layers.0.cross_attention.inner_correlation.weights2",
+          "decoder.layers.0.cross_attention.query_projection.weight==decoder.layers.0.cross_attention.query_projection.weight",
+          "decoder.layers.0.cross_attention.query_projection.bias==decoder.layers.0.cross_attention.query_projection.bias",
+          "decoder.layers.0.cross_attention.key_projection.weight==decoder.layers.0.cross_attention.key_projection.weight",
+          "decoder.layers.0.cross_attention.key_projection.bias==decoder.layers.0.cross_attention.key_projection.bias",
+          "decoder.layers.0.cross_attention.value_projection.weight==decoder.layers.0.cross_attention.value_projection.weight",
+          "decoder.layers.0.cross_attention.value_projection.bias==decoder.layers.0.cross_attention.value_projection.bias",
+          "decoder.layers.0.cross_attention.out_projection.weight==decoder.layers.0.cross_attention.out_projection.weight",
+          "decoder.layers.0.cross_attention.out_projection.bias==decoder.layers.0.cross_attention.out_projection.bias",
+          "decoder.layers.0.conv1.weight==decoder.layers.0.conv1.weight",
+          "decoder.layers.0.conv2.weight==decoder.layers.0.conv2.weight",
+          "decoder.layers.0.projection.weight==decoder.layers.0.projection.weight"
+        ],
+        "unmapped": []
+      },
+      "error": null
+    },
+    "postprocessing": {
+      "name": "postprocessing",
+      "slot": "postprocessing",
+      "class_name": "components.postprocessing.Postprocessing",
+      "dimension": "batch, time, output-variable, class",
+      "files": [
+        "components/postprocessing.py"
+      ],
+      "load_ok": true,
+      "instantiate_ok": true,
+      "weight_transfer": {
+        "total_params": 0,
+        "mapped_params": 0,
+        "declared_entries": 2,
+        "declared_missing": [
+          "projection.weight<-projection.weight for imputation, anomaly_detection, or classification",
+          "projection.bias<-projection.bias for imputation or anomaly_detection; classification Linear is created with its default bias=True"
+        ],
+        "fallback_used": [],
+        "unmapped": []
+      },
+      "error": null
+    }
+  },
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "x_enc [B, seq_len, D]",
+      "output": "decoder_seasonal_init [B, label_len + pred_len, D]; decoder_trend_init [B, label_len + pred_len, D]",
+      "adapter_note": "Execute only for task_name in {long_term_forecast, short_term_forecast}. Decompose x_enc into seasonal and trend, concatenate the last label_len historical positions to the seasonal branch with a pred_len zero future, and concatenate the last label_len historical trend positions with the repeated variable-wise mean as the trend future."
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B, seq_len, enc_in], x_mark_enc; forecast path additionally decoder_seasonal_init [B, label_len + pred_len, dec_in] and x_mark_dec",
+      "output": "encoded_enc [B, seq_len, d_model]; forecast path additionally decoded_init [B, label_len + pred_len, d_model]",
+      "adapter_note": "Use the encoder DataEmbedding instance for x_enc and the independent decoder DataEmbedding instance for decoder_seasonal_init. On non-forecast paths pass decoder_seasonal_init=None and retain decoded_init=None."
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "encoded_enc [B, seq_len, d_model]",
+      "output": "encoded_enc_out [B, seq_len, d_model]",
+      "adapter_note": "Run for every supported task. Internally, each encoder layer performs frequency-domain or multiwavelet self-correlation, residual addition, decomposition, convolutional feed-forward, residual addition, and decomposition. The final encoder output is normalized by my_Layernorm."
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "decoded_init [B, label_len + pred_len, d_model]; encoded_enc_out [B, seq_len, d_model]; decoder_trend_init [B, label_len + pred_len, c_out]",
+      "output": "seasonal_part [B, label_len + pred_len, c_out]; trend_part [B, label_len + pred_len, c_out]",
+      "adapter_note": "Execute only for forecast tasks. Use decoded_init as Q=K=V for self-correlation and as Q with encoded_enc_out as K/V for cross-correlation. Initialize the external trend accumulator with decoder_trend_init and add each decoder layer's residual_trend serially."
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "Forecast: seasonal_part and trend_part. Imputation: encoded_enc_out. Anomaly detection: encoded_enc_out. Classification: encoded_enc_out and x_mark_enc.",
+      "output": "Forecast [B, pred_len, c_out]; imputation [B, L, c_out]; anomaly detection [B, L, c_out]; classification [B, num_class]",
+      "adapter_note": "For forecast, calculate trend_part + seasonal_part in parallel and slice the last pred_len positions. For classification, apply GELU, dropout, multiplication by x_mark_enc.unsqueeze(-1), flattening over all remaining dimensions, and the task projection."
+    },
+    {
+      "order": 6,
+      "component": "preprocessing",
+      "input": "x_enc for imputation",
+      "output": "Bypass; no seasonal_init or trend_init is produced",
+      "adapter_note": "The imputation branch starts at embedding_tokenization and does not call decomposition or decoder initialization."
+    },
+    {
+      "order": 7,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B, L, enc_in]; x_mark_enc may be None",
+      "output": "encoded_enc [B, L, d_model]; decoded_init=None",
+      "adapter_note": "Imputation route. The decoder embedding is not executed because the decoder slot is bypassed."
+    },
+    {
+      "order": 8,
+      "component": "encoder",
+      "input": "encoded_enc [B, L, d_model]",
+      "output": "encoded_enc_out [B, L, d_model]",
+      "adapter_note": "Shared imputation encoder route."
+    },
+    {
+      "order": 9,
+      "component": "decoder",
+      "input": "None",
+      "output": "Bypass",
+      "adapter_note": "The original imputation implementation does not use a decoder."
+    },
+    {
+      "order": 10,
+      "component": "postprocessing",
+      "input": "encoded_enc_out [B, L, d_model]",
+      "output": "imputation [B, L, c_out]",
+      "adapter_note": "Apply the imputation Linear projection. The supplied mask argument is not consumed by Model.imputation and is therefore not passed."
+    },
+    {
+      "order": 11,
+      "component": "preprocessing",
+      "input": "x_enc for anomaly detection",
+      "output": "Bypass; no seasonal_init or trend_init is produced",
+      "adapter_note": "The anomaly-detection branch starts at embedding_tokenization."
+    },
+    {
+      "order": 12,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B, L, enc_in]; x_mark_enc=None",
+      "output": "encoded_enc [B, L, d_model]; decoded_init=None",
+      "adapter_note": "The encoder embedding uses value and positional embeddings because the temporal mark is None."
+    },
+    {
+      "order": 13,
+      "component": "encoder",
+      "input": "encoded_enc [B, L, d_model]",
+      "output": "encoded_enc_out [B, L, d_model]",
+      "adapter_note": "Shared anomaly-detection encoder route."
+    },
+    {
+      "order": 14,
+      "component": "decoder",
+      "input": "None",
+      "output": "Bypass",
+      "adapter_note": "The original anomaly-detection implementation does not use a decoder."
+    },
+    {
+      "order": 15,
+      "component": "postprocessing",
+      "input": "encoded_enc_out [B, L, d_model]",
+      "output": "anomaly_detection [B, L, c_out]",
+      "adapter_note": "Apply the anomaly-detection Linear projection."
+    },
+    {
+      "order": 16,
+      "component": "preprocessing",
+      "input": "x_enc for classification",
+      "output": "Bypass; no seasonal_init or trend_init is produced",
+      "adapter_note": "The classification branch starts at embedding_tokenization."
+    },
+    {
+      "order": 17,
+      "component": "embedding_tokenization",
+      "input": "x_enc [B, L, enc_in]; x_mark_enc=None",
+      "output": "encoded_enc [B, L, d_model]; decoded_init=None",
+      "adapter_note": "The encoder embedding uses value and positional embeddings because the temporal mark is None."
+    },
+    {
+      "order": 18,
+      "component": "encoder",
+      "input": "encoded_enc [B, L, d_model]",
+      "output": "encoded_enc_out [B, L, d_model]",
+      "adapter_note": "Shared classification encoder route."
+    },
+    {
+      "order": 19,
+      "component": "decoder",
+      "input": "None",
+      "output": "Bypass",
+      "adapter_note": "The original classification implementation does not use a decoder."
+    },
+    {
+      "order": 20,
+      "component": "postprocessing",
+      "input": "encoded_enc_out [B, L, d_model]; x_mark_enc",
+      "output": "classification [B, num_class]",
+      "adapter_note": "Apply GELU and dropout to encoded_enc_out, multiply by x_mark_enc.unsqueeze(-1), reshape the batch dimension to [B, -1], and apply the classification projection. The multiplication and reshape reproduce the source exactly."
+    }
+  ],
+  "notes": "组件文件依赖源码中已有的 layers 包，包括 layers.Embed、layers.AutoCorrelation、layers.FourierCorrelation、layers.MultiWaveletCorrelation 和 layers.Autoformer_EncDec；这些依赖承载原模型已有的低层傅里叶、小波和渐进式分解实现，本次没有把它们拆成新的固定槽位或改写其计算语义。所有槽位均有实际实现，不存在伪造的 no_op。preprocessing 和 decoder 是条件执行槽位：它们只参与两个预测任务，其他任务通过显式 bypass 保持原源码语义。组件模块前缀按原 Model 命名保留，因此组合后的主要 state_dict 路径为 decomp.*、enc_embedding.*、dec_embedding.*、encoder.*、decoder.* 和 projection.*；共享 correlation 模块在多个层路径下可能引用同一底层参数存储，这与原 Model.__init__ 的复用方式一致。Wavelets 版本还依赖 scipy、sympy 和 numpy。未实现源码中不存在的逆归一化、mask 引导插补、额外残差恢复或任何外部组件注入。"
+}

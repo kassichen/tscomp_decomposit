@@ -1,0 +1,36 @@
+{
+  "mechanisms": [
+    {
+      "name": "embedding_tokenization",
+      "source_location": "zoo/models/itransformer.py: Model.__init__: self.embed = nn.Linear(configs.seq_len, configs.d_model); self.pos = nn.Parameter(...)",
+      "description": "将每个变量的整条历史序列（L）通过线性层映射到d_model维，作为该变量的token表示，并加上可学习的位置编码。输入从(B, L, C)转置为(B, C, L)后，对每个变量独立做线性变换，输出(B, C, d)。",
+      "stage": "embedding_tokenization",
+      "dimension": "B: batch, C: enc_in (变量数), L: seq_len, d: d_model",
+      "input_spec": "(B, L, C) 原始时间序列",
+      "output_spec": "(B, C, d) 每个变量对应的d维token表示",
+      "confidence": 1.0
+    },
+    {
+      "name": "encoder",
+      "source_location": "zoo/models/itransformer.py: Model.__init__: self.encoder = nn.TransformerEncoder(...); Model.forward: h = self.encoder(h)",
+      "description": "标准Transformer编码器，在变量维度（C）上做自注意力，建模多变量之间的相关性。输入(B, C, d)，输出(B, C, d)。",
+      "stage": "encoder",
+      "dimension": "B: batch, C: enc_in (变量数), d: d_model",
+      "input_spec": "(B, C, d) 变量token序列",
+      "output_spec": "(B, C, d) 编码后的变量表示",
+      "confidence": 1.0
+    },
+    {
+      "name": "postprocessing",
+      "source_location": "zoo/models/itransformer.py: Model.__init__: self.head = nn.Linear(configs.d_model, configs.pred_len); Model.forward: y = self.head(h); return y.permute(0, 2, 1)",
+      "description": "预测头：将每个变量的d维表示线性映射到pred_len步，然后转置回(B, H, C)格式作为最终输出。",
+      "stage": "postprocessing",
+      "dimension": "B: batch, C: enc_in, d: d_model, H: pred_len",
+      "input_spec": "(B, C, d) 编码后的变量表示",
+      "output_spec": "(B, H, C) 预测的未来序列",
+      "confidence": 1.0
+    }
+  ],
+  "forward_walkthrough": "输入x形状(B, L, C)。首先permute(0,2,1)变为(B, C, L)，将变量作为token维度。然后通过线性层self.embed将每个变量的L维历史映射到d维，并加上位置编码self.pos，得到(B, C, d)。接着送入Transformer编码器self.encoder，在变量维度上做自注意力，输出仍为(B, C, d)。最后通过线性预测头self.head将每个变量的d维映射到pred_len步，得到(B, C, H)，再permute(0,2,1)返回(B, H, C)作为最终预测。",
+  "summary": "iTransformer采用倒置注意力架构：将每个变量的整条历史序列视为一个token（通过线性嵌入），然后在变量之间进行Transformer自注意力编码，最后用线性头直接预测每个变量的未来序列。该模型没有显式的预处理（如归一化/分解）和解码阶段，核心机制为嵌入/分词、编码器和预测头。"
+}

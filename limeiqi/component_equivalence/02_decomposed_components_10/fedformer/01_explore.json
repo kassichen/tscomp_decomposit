@@ -1,0 +1,56 @@
+{
+  "mechanisms": [
+    {
+      "name": "preprocessing：预测任务中的趋势-季节分解与解码趋势初始化",
+      "source_location": "FEDformer.py::Model.forecast；Autoformer_EncDec.py::series_decomp、moving_avg",
+      "description": "仅在 long_term_forecast 和 short_term_forecast 路径中生效。输入编码序列先通过移动平均分解为季节项 seasonal_init 和趋势项 trend_init。趋势项使用编码序列末端 label_len 个位置与未来 pred_len 个位置的历史均值拼接；季节项保留编码序列末端 label_len 个位置，并在时间维填充 pred_len 个零，形成供解码器使用的季节初值。该槽位不是对所有任务统一执行的预处理：imputation、anomaly_detection 和 classification 路径直接进入 embedding。",
+      "stage": "preprocessing",
+      "dimension": "序列维、变量维",
+      "input_spec": "x_enc: [B, L, D]；label_len、pred_len 为时间长度参数。series_decomp 输出 seasonal_init: [B, L, D]、trend_init: [B, L, D]；mean: [B, pred_len, D]。",
+      "output_spec": "decoder_seasonal_init: [B, label_len + pred_len, D]；decoder_trend_init: [B, label_len + pred_len, D]；trend_init 的未来部分为重复均值，seasonal_init 的未来部分为零。",
+      "confidence": 0.98
+    },
+    {
+      "name": "embedding_tokenization：卷积值嵌入、位置编码与时间特征嵌入",
+      "source_location": "Embed.py::DataEmbedding、TokenEmbedding、PositionalEmbedding、TemporalEmbedding、TimeFeatureEmbedding；FEDformer.py::Model.__init__",
+      "description": "原始变量序列通过圆形填充的 1D Conv1d（kernel_size=3）映射为 d_model 维 token 表示，并与固定正弦-余弦位置编码相加。若提供时间标记，则再加入离散时间嵌入或线性映射的连续时间特征，最后施加 dropout。编码器和解码器分别使用 enc_embedding 与 dec_embedding；二者结构相同但参数独立。",
+      "stage": "embedding_tokenization",
+      "dimension": "token 维、时间维、变量维",
+      "input_spec": "x: [B, L, c_in]；x_mark: 可为 None，或为与 x 时间长度匹配的标记张量。离散时间标记通常按 [B, L, 5] 的 month/day/weekday/hour/minute 字段解释；timeF 模式按 [B, L, d_inp] 解释。",
+      "output_spec": "embedded_sequence: [B, L, d_model]。对于 forecast，编码输入对应 x_enc: [B, seq_len, enc_in]，解码输入对应 seasonal_init: [B, label_len + pred_len, dec_in]。",
+      "confidence": 0.99
+    },
+    {
+      "name": "encoder：频域自交互编码器与渐进式分解编码主干",
+      "source_location": "FEDformer.py::Model.__init__、Model.forecast、Model.imputation、Model.anomaly_detection、Model.classification；Autoformer_EncDec.py::Encoder、EncoderLayer；AutoCorrelation.py::AutoCorrelationLayer；FourierCorrelation.py::FourierBlock；MultiWaveletCorrelation.py::MultiWaveletTransform",
+      "description": "编码器由若干 EncoderLayer 堆叠而成。每层先通过 AutoCorrelationLayer 执行自交互，再以残差形式加入输入，随后进行移动平均分解；卷积前馈分支生成额外表示，第二个分解得到送入下一层的季节性残差。AutoCorrelationLayer 负责 Q/K/V 投影和输出投影，具体的频率交互由内层 correlation 模块完成。默认 Fourier 版本中，FourierBlock 对查询序列执行 rFFT，在选定频率模态上进行复数线性变换，再执行 irFFT；Wavelets 版本中，MultiWaveletTransform 使用多小波分解/重构及稀疏傅里叶核完成序列变换。编码器输出前使用 my_Layernorm 对季节部分做沿时间维去均值归一化。",
+      "stage": "encoder",
+      "dimension": "序列维、模型维、注意力头维",
+      "input_spec": "enc_out: [B, L_enc, d_model]；AutoCorrelationLayer 内部投影后为 Q/K/V: [B, L_enc, H, d_model/H]。EncoderLayer 的卷积分支在通道维扩展到 d_ff。",
+      "output_spec": "enc_out: [B, L_enc, d_model]；attns 为每层返回的注意力信息列表，在当前 FourierBlock/FourierCrossAttention 实现中通常为 None。",
+      "confidence": 0.98
+    },
+    {
+      "name": "decoder：频域自交互、频域跨交互与趋势残差解码器",
+      "source_location": "FEDformer.py::Model.__init__、Model.forecast；Autoformer_EncDec.py::Decoder、DecoderLayer；AutoCorrelation.py::AutoCorrelationLayer；FourierCorrelation.py::FourierBlock、FourierCrossAttention；MultiWaveletCorrelation.py::MultiWaveletTransform、MultiWaveletCross",
+      "description": "预测任务存在显式 Decoder。DecoderLayer 先对解码序列执行频域自交互并残差相加，再进行第一次分解；随后使用编码器输出作为 cross 序列执行频域跨交互，跨交互结果再次残差加入并分解；卷积前馈分支与当前表示相加后进行第三次分解。每层分解得到的趋势分量累加到外部传入的 trend 上，因此趋势初值从 preprocessing 跨槽位接入 Decoder。Fourier 版本使用 FourierBlock 进行自交互、FourierCrossAttention 进行跨频交互；Wavelets 版本使用 MultiWaveletTransform 与 MultiWaveletCross。Decoder 末尾通过线性 projection 将季节表示从 d_model 映射到 c_out。",
+      "stage": "decoder",
+      "dimension": "序列维、模型维、输出变量维",
+      "input_spec": "dec_out: [B, L_dec, d_model]，其中 L_dec = label_len + pred_len；cross/enc_out: [B, L_enc, d_model]；trend_init: [B, L_dec, D]，D 通常为 c_out；DecoderLayer 的 self-attention 输入为 Q=K=V=dec_out，cross-attention 输入为 Q=dec_out、K=V=enc_out。",
+      "output_spec": "seasonal_part: [B, L_dec, c_out]；trend_part: [B, L_dec, c_out]。trend_part 为 trend_init 加上各 DecoderLayer 产生的 residual_trend 累计结果。",
+      "confidence": 0.99
+    },
+    {
+      "name": "postprocessing：季节-趋势融合、输出裁剪与任务专用预测头",
+      "source_location": "FEDformer.py::Model.forecast、Model.imputation、Model.anomaly_detection、Model.classification、Model.forward",
+      "description": "预测路径将 Decoder 返回的季节部分和趋势部分相加，得到最终预测，并裁剪最后 pred_len 个时间点作为输出。其他任务不经过显式 Decoder：imputation 和 anomaly_detection 对编码器输出直接使用线性投影；classification 先对编码器输出执行 GELU 和 dropout，再与 x_mark_enc 的扩展形状相乘，展平为 d_model * seq_len 后投影到 num_class。源码未实现预测结果的逆归一化。",
+      "stage": "postprocessing",
+      "dimension": "时间维、变量维、分类特征维",
+      "input_spec": "forecast 输入 seasonal_part: [B, L_dec, c_out]、trend_part: [B, L_dec, c_out]；imputation/anomaly_detection 输入 enc_out: [B, L, d_model]；classification 输入 enc_out: [B, L, d_model]，以及可广播到 enc_out 的 x_mark_enc: [B, L, 1] 或等价形状。",
+      "output_spec": "forecast 输出 [B, pred_len, c_out]；imputation 输出 [B, L, c_out]；anomaly_detection 输出 [B, L, c_out]；classification 输出 [B, num_class]。",
+      "confidence": 0.99
+    }
+  ],
+  "forward_walkthrough": "对于 long_term_forecast 和 short_term_forecast，实际数据流为：x_enc [B, seq_len, enc_in] 首先经过 moving_avg 分解得到 seasonal_init 和 trend_init；mean 由 x_enc 的变量维均值生成并沿未来 pred_len 重复。trend_init 截取末 label_len 后与 mean 拼接为 [B, label_len + pred_len, D]，seasonal_init 截取末 label_len 后在时间维补零得到同长度初值。随后 enc_embedding 将 x_enc 变为 [B, seq_len, d_model]，dec_embedding 将 seasonal_init 变为 [B, label_len + pred_len, d_model]。Encoder 堆叠频域自交互、卷积前馈和渐进式分解，产生 enc_out [B, seq_len, d_model]。Decoder 接收 dec_out、enc_out 和 trend_init；其自交互处理 dec_out，跨交互以 enc_out 为 K/V，各层趋势残差累加到 trend_init，最终返回 seasonal_part 和 trend_part。postprocessing 将二者相加并裁剪最后 pred_len 个位置，返回 [B, pred_len, c_out]。\n对于 imputation：x_enc 经 DataEmbedding 和 Encoder 后，直接由线性 projection 得到 [B, L, c_out]，mask 参数在当前实现中未参与计算。\n对于 anomaly_detection：x_enc 经 DataEmbedding(x_enc, None) 和 Encoder 后，直接由线性 projection 得到 [B, L, c_out]。\n对于 classification：x_enc 经 DataEmbedding(x_enc, None) 和 Encoder 后，执行 GELU、dropout、与 x_mark_enc 广播相乘、展平及分类线性 projection，返回 [B, num_class]。",
+  "summary": "FEDformer 的核心是显式的分解式编码器-解码器结构。preprocessing 负责将预测序列拆分为季节项和趋势项，并为解码器构造未来趋势均值；embedding_tokenization 通过卷积、位置编码和时间编码生成 d_model 维 token；encoder 以频域自交互为主干并结合卷积和渐进式分解；decoder 是实际存在的显式阶段，通过频域自交互、编码器引导的频域跨交互和趋势残差累计生成季节与趋势输出；postprocessing 负责季节-趋势融合、预测区间裁剪及各任务专用输出头。默认 Fourier 分支使用 FFT、选定频率模态和复数线性变换；源码同时提供基于多小波分解与频域交叉交互的 Wavelets 分支。"
+}

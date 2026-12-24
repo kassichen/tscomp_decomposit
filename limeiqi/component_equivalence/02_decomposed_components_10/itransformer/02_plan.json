@@ -1,0 +1,176 @@
+{
+  "components": [
+    {
+      "name": "preprocessing：逐变量实例归一化",
+      "dimension": "时间维 L 上按变量 N 归一化，输入输出均保持 [B, L, N]",
+      "source_location": "iTransformer.py::Model.forecast、Model.imputation、Model.anomaly_detection",
+      "input_spec": "x_enc: [B, L, N]（forecast/imputation 另有 x_mark_enc: [B, L, N]，anomaly_detection 无标记）",
+      "output_spec": "归一化后的 x_enc: [B, L, N]；附带统计量 means: [B, 1, N]、stdev: [B, 1, N]（供后处理反归一化使用）",
+      "weight_source": [],
+      "rationale": "该步是预测/插补/异常检测三条分支共用的第一阶段处理，属于固定的预处理槽位；它同时产生后处理阶段反归一化所需的旁路输出（means/stdev），因此需在 forward_plan 中显式记录该并联分支。统计量由数据本身计算（means = x_enc.mean(1, keepdim=True).detach()，stdev = sqrt(var(x_enc, dim=1, unbiased=False) + 1e-5)），无可学习参数，故 weight_source 为空列表。"
+    },
+    {
+      "name": "embedding_tokenization：反转维度嵌入与变量 token 化",
+      "dimension": "token 数 = 变量数 N，每个 token 维度 = d_model（序列轴由时间维 L 切换为变量维 N）",
+      "source_location": "Embed.py::DataEmbedding_inverted；iTransformer.py::Model.__init__",
+      "input_spec": "归一化后的 x_enc: [B, L, N]；可选 x_mark_enc: [B, L, N]（置换为 [B, N, L]，与值序列沿变量/token 维拼接）",
+      "output_spec": "enc_embedding 输出: [B, N, d_model]",
+      "weight_source": [
+        "nn.Linear(c_in=L, d_model) 的 weight 与 bias（value_embedding）",
+        "nn.Dropout(p=dropout)（无参数）"
+      ],
+      "rationale": "这是 iTransformer 的核心 token 化约定：每个变量整条序列压成一个 token。时间标记以同宽度拼接方式并入 token 输入，属于本槽位内部细节，不再单独拆出 TemporalEmbedding/TimeFeatureEmbedding 组件。"
+    },
+    {
+      "name": "encoder：变量 token 自注意力编码主干",
+      "dimension": "序列轴 = 变量维 N，隐藏维 = d_model，缩放 = 1/sqrt(E)（E = d_model // n_heads）",
+      "source_location": "Transformer_EncDec.py::Encoder、EncoderLayer；SelfAttention_Family.py::FullAttention、AttentionLayer；iTransformer.py::Model.__init__",
+      "input_spec": "变量 token 序列 x: [B, N, d_model]，attn_mask=None",
+      "output_spec": "编码结果: [B, N, d_model]；attns 为各层列表（FullAttention 以 output_attention=False 构造，实际每层返回 None）",
+      "weight_source": [
+        "AttentionLayer 的 query_projection / key_projection / value_projection / out_projection 四个 nn.Linear",
+        "EncoderLayer 的 conv1: nn.Conv1d(kernel_size=1) d_model→d_ff",
+        "EncoderLayer 的 conv2: nn.Conv1d(kernel_size=1) d_ff→d_model",
+        "EncoderLayer 的 norm1 / norm2: nn.LayerNorm(d_model)",
+        "Encoder 末端 norm_layer: nn.LayerNorm(d_model)"
+      ],
+      "rationale": "每层内部结构固定为「注意力残差 + LayerNorm + 逐 token 前馈（1x1 卷积）+ 前馈残差 + LayerNorm」，最后一层再叠一次 LayerNorm；attn_mask=None 保证变量间为非因果全注意力。"
+    },
+    {
+      "name": "decoder：no_op（源码中不存在显式解码器）",
+      "dimension": "no_op",
+      "source_location": "iTransformer.py::Model.__init__、Model.forecast、Model.imputation、Model.anomaly_detection、Model.classification",
+      "input_spec": "无独立解码输入；x_dec / x_mark_dec 在 forecast、imputation 中被接收但完全未使用",
+      "output_spec": "无独立解码输出",
+      "weight_source": [],
+      "rationale": "编码结果 [B, N, d_model] 直接进入任务相关线性预测头。预测头属于 postprocessing 槽位，不能冒充 decoder，因此本槽位显式记为 no_op；源码未实例化 Decoder、DecoderLayer 或任何跨注意力模块，故无可学习参数。"
+    },
+    {
+      "name": "postprocessing：任务相关预测头、反归一化与输出整理",
+      "dimension": "预测/插补/异常检测在变量 token 维投影后恢复到时间轴；分类在展平维投影",
+      "source_location": "iTransformer.py::Model.__init__、Model.forecast、Model.imputation、Model.anomaly_detection、Model.classification、Model.forward",
+      "input_spec": "encoder 输出: [B, N, d_model]；预测/插补/异常检测另需 means/stdev: [B, 1, N]；分类分支不需要归一化统计量",
+      "output_spec": "forecast: [B, pred_len, N]（forward 中裁剪最后 pred_len 个时间位）；imputation: [B, L, N]；anomaly_detection: [B, L, N]；classification: [B, num_class]",
+      "weight_source": [
+        "forecast 头: nn.Linear(d_model, pred_len, bias=True)",
+        "imputation 头: nn.Linear(d_model, seq_len, bias=True)",
+        "anomaly_detection 头: nn.Linear(d_model, seq_len, bias=True)",
+        "classification 头: nn.Linear(d_model * enc_in, num_class)",
+        "nn.Dropout(p=dropout) 与 F.gelu（均无可学习参数）"
+      ],
+      "rationale": "预测头、反归一化（stdev 乘法 + means 加法）与 permute/reshape/裁剪都属于输出侧整理，按约束统一收进 postprocessing 槽位；反归一化是 preprocess 统计量的并联回收路径。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "preprocessing：逐变量实例归一化",
+      "disposition": "implement_new",
+      "target": "preprocessing",
+      "reason": "对应 preprocess 槽位，保留为独立主组件，并显式导出 means/stdev 供 postprocessing 反归一化使用；分类分支条件性跳过。"
+    },
+    {
+      "name": "embedding_tokenization：反转维度嵌入与变量 token 化",
+      "disposition": "implement_new",
+      "target": "embedding_tokenization",
+      "reason": "对应 embedding_tokenization 槽位；时间标记与值序列的拼接融合在 DataEmbedding_inverted 内部实现，不另立组件。"
+    },
+    {
+      "name": "encoder：变量 token 自注意力编码主干",
+      "disposition": "implement_new",
+      "target": "encoder",
+      "reason": "对应 encoder 槽位；Encoder/EncoderLayer/AttentionLayer/FullAttention 共同实现一个粗粒度编码组件。"
+    },
+    {
+      "name": "decoder：no_op（无显式解码阶段）",
+      "disposition": "reject_glue",
+      "target": "decoder",
+      "reason": "源码完全没有 Decoder/DecoderLayer/跨注意力；用预测头充当 decoder 会错误地引入不存在的跨注意力语义，故该槽位保留为显式 no_op。"
+    },
+    {
+      "name": "postprocessing：任务相关预测头、反归一化与输出整理",
+      "disposition": "implement_new",
+      "target": "postprocessing",
+      "reason": "对应 postprocessing 槽位，统一容纳任务头、反归一化、permute/reshape 与时间位裁剪。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "原始 x_enc: [B, L, N]",
+      "output_to": "归一化 x_enc: [B, L, N]；旁路输出 means/stdev: [B, 1, N] → postprocessing",
+      "note": "条件分支：task_name ∈ {long_term_forecast, short_term_forecast, imputation, anomaly_detection} 时执行；classification 直接跳到 order 2（不归一化）。mean/std 使用 detach()，不传梯度。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing 的归一化 x_enc: [B, L, N]；forecast/imputation 附加 x_mark_enc: [B, L, N]",
+      "output_to": "enc_out: [B, N, d_model]",
+      "note": "内部 reshape：x.permute(0,2,1) → [B, N, L]；有标记时 cat([x, x_mark.permute(0,2,1)], dim=1) → [B, 2N, L] 后再 Linear(L→d_model)；anomaly_detection/classification 传 x_mark=None。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "enc_out: [B, N, d_model]",
+      "output_to": "编码结果: [B, N, d_model]",
+      "note": "残差接线：每层 x = x + dropout(attn_out)；y = norm1(x)；y = dropout(act(conv1(yᵀ))); y = dropout(conv2(y)ᵀ)；层输出 = norm2(x + y)；堆叠 e_layers 后再做一次 LayerNorm。attn_mask=None（变量间非因果）。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "无（no_op）",
+      "output_to": "无",
+      "note": "x_dec / x_mark_dec 被忽略；编码输出直接流向下游预测头，不存在跨注意力分支。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "encoder 输出: [B, N, d_model]；forecast/imputation/anomaly_detection 还从 preprocessing 取 means/stdev: [B, 1, N]",
+      "output_to": "forecast: [B, pred_len, N]；imputation: [B, L, N]；anomaly_detection: [B, L, N]；classification: [B, num_class]",
+      "note": "任务分支：forecast 头 Linear(d_model→pred_len) → [B, N, pred_len] → permute(0,2,1) → [:, :, :N] → *stdev（沿 pred_len 广播）+ means → forward 再取 [:, -pred_len:, :]；imputation/anomaly_detection 头 Linear(d_model→seq_len) 同理恢复到 [B, L, N]；classification 分支为 GELU → Dropout → reshape [B, N*d_model] → Linear → [B, num_class]，且不做反归一化。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "DSAttention（去平稳注意力）",
+      "reason": "iTransformer 中未被实例化；非平稳处理由 preprocessing 的逐变量实例归一化承担，无需 DSAttention 的 tau/delta 机制。"
+    },
+    {
+      "name": "ProbAttention（稀疏概率注意力）",
+      "reason": "仅在其他模型变体中使用；本模型使用 FullAttention，采样稀疏注意力不属于固定槽位规划。"
+    },
+    {
+      "name": "ReformerLayer / LSHSelfAttention",
+      "reason": "未被引用，且其 fit_length 填充行为与序列长度语义无关，不进入本模型的前向路径。"
+    },
+    {
+      "name": "TwoStageAttentionLayer",
+      "reason": "需要 seg_num/factor 路由参数，属另一种架构变体；iTransformer 采用单阶段变量 token 注意力。"
+    },
+    {
+      "name": "Decoder / DecoderLayer / 跨注意力",
+      "reason": "源码未构造；decoder 槽位必须记为 no_op，不能用预测头替代解码器。"
+    },
+    {
+      "name": "DataEmbedding（普通版）、DataEmbedding_wo_pos、PositionalEmbedding、TemporalEmbedding、TimeFeatureEmbedding、FixedEmbedding",
+      "reason": "本模型只使用 DataEmbedding_inverted，不含位置编码/时间嵌入表；时间信息通过 x_mark 与值序列拼接进入线性投影，单独规划会引入不存在的组件。"
+    },
+    {
+      "name": "PatchEmbedding",
+      "reason": "补丁化 token 化与 iTransformer 的变量级 token 化冲突，未被引用。"
+    },
+    {
+      "name": "ConvLayer（下采样卷积块）",
+      "reason": "仅在 Encoder 的 conv_layers 分支中使用，而 iTransformer 构造 Encoder 时未传入 conv_layers（conv_layers=None），故不实例化。"
+    },
+    {
+      "name": "TokenEmbedding（Conv1d patch 嵌入）",
+      "reason": "仅用于普通 DataEmbedding；反转维度嵌入使用 nn.Linear，卷积 token 化不属于本模型路径。"
+    },
+    {
+      "name": "imputation 的 mask 参数",
+      "reason": "mask 虽被传入 forward→imputation，但内部完全未使用，属于无效输入，不构成机制组件。"
+    }
+  ],
+  "summary": "iTransformer 的固定槽位结构为：逐变量实例归一化（forecast/imputation/anomaly_detection 三个分支，classification 跳过）→ 反转维度线性嵌入把每个变量的整条时间序列压成一个 token（变量数 N 为 token 数，x_mark 以同宽度拼接并入）→ 多层非因果变量自注意力编码器（注意力残差 + LayerNorm + 1x1 卷积前馈 + 残差 + LayerNorm，末端再 LayerNorm）→ decoder 为显式 no_op → 任务相关后处理（线性预测头 / GELU+展平分类头、反归一化、permute/reshape/时间位裁剪）。预处理的 means/stdev 是一条并联旁路，直接回接到后处理阶段完成尺度恢复。"
+}

@@ -1,0 +1,292 @@
+{
+  "model": "DLinear",
+  "key": "dlinear",
+  "stage": "done",
+  "error": "",
+  "explore": {
+    "mechanisms": [
+      {
+        "name": "series_decomposition",
+        "source_location": "zoo/models/dlinear.py: SeriesDecomp.forward",
+        "description": "将输入序列分解为季节分量和趋势分量，趋势通过移动平均提取，季节为残差。",
+        "stage": "preprocessing",
+        "dimension": "B x L x C -> B x L x C (两个分量)",
+        "input_spec": "x: (B, L, C)",
+        "output_spec": "seasonal: (B, L, C), trend: (B, L, C)",
+        "confidence": 1.0
+      },
+      {
+        "name": "linear_trend_projection",
+        "source_location": "zoo/models/dlinear.py: Model.forward (self.linear_trend)",
+        "description": "对趋势分量沿时间维度进行线性映射，从seq_len投影到pred_len。",
+        "stage": "encoder",
+        "dimension": "B x C x L -> B x C x H",
+        "input_spec": "trend permuted: (B, C, L)",
+        "output_spec": "trend_out: (B, C, H)",
+        "confidence": 1.0
+      },
+      {
+        "name": "linear_seasonal_projection",
+        "source_location": "zoo/models/dlinear.py: Model.forward (self.linear_seasonal)",
+        "description": "对季节分量沿时间维度进行线性映射，从seq_len投影到pred_len。",
+        "stage": "encoder",
+        "dimension": "B x C x L -> B x C x H",
+        "input_spec": "seasonal permuted: (B, C, L)",
+        "output_spec": "seasonal_out: (B, C, H)",
+        "confidence": 1.0
+      },
+      {
+        "name": "additive_output_fusion",
+        "source_location": "zoo/models/dlinear.py: Model.forward (out = trend_out + seasonal_out)",
+        "description": "将趋势和季节的线性预测结果逐元素相加，得到最终预测。",
+        "stage": "postprocessing",
+        "dimension": "B x C x H (两个张量) -> B x H x C",
+        "input_spec": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "output_spec": "out: (B, H, C)",
+        "confidence": 1.0
+      }
+    ],
+    "forward_walkthrough": "输入x (B, L, C)首先进入SeriesDecomp，通过移动平均提取趋势分量，季节分量为x减趋势。然后趋势和季节分别经permute变为(B, C, L)，各自通过一个线性层(Linear(L, H))映射到(B, C, H)。最后将两个映射结果相加，再permute回(B, H, C)作为输出。",
+    "summary": "DLinear模型采用序列分解预处理，将输入分解为趋势和季节分量，然后分别用两个独立的线性层对每个分量进行时间维度的线性预测，最后相加得到最终输出。没有独立的编码器或解码器结构，线性映射层即为主编码主干，后处理仅为简单的加法融合和维度重排。"
+  },
+  "plan": {
+    "components": [
+      {
+        "name": "preprocessing",
+        "dimension": "B x L x C -> B x L x C (两个分量)",
+        "source_location": "zoo/models/dlinear.py: SeriesDecomp.forward",
+        "input_spec": "x: (B, L, C)",
+        "output_spec": "seasonal: (B, L, C), trend: (B, L, C)",
+        "weight_source": [],
+        "rationale": "序列分解作为预处理步骤，将输入分解为季节和趋势分量，后续分别处理。"
+      },
+      {
+        "name": "embedding_tokenization",
+        "dimension": "no_op",
+        "source_location": "",
+        "input_spec": "",
+        "output_spec": "",
+        "weight_source": [],
+        "rationale": "DLinear 没有嵌入或分词步骤，输入直接进入分解。"
+      },
+      {
+        "name": "encoder",
+        "dimension": "B x C x L -> B x C x H (两个分支)",
+        "source_location": "zoo/models/dlinear.py: Model.forward (self.linear_trend, self.linear_seasonal)",
+        "input_spec": "trend: (B, C, L), seasonal: (B, C, L)",
+        "output_spec": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "weight_source": [
+          "linear_trend.weight",
+          "linear_trend.bias",
+          "linear_seasonal.weight",
+          "linear_seasonal.bias"
+        ],
+        "rationale": "两个独立的线性层分别对趋势和季节分量进行时间维度的线性映射，是模型的主编码主干。"
+      },
+      {
+        "name": "decoder",
+        "dimension": "no_op",
+        "source_location": "",
+        "input_spec": "",
+        "output_spec": "",
+        "weight_source": [],
+        "rationale": "DLinear 没有解码器结构，预测由线性层直接输出。"
+      },
+      {
+        "name": "postprocessing",
+        "dimension": "B x C x H (两个张量) -> B x H x C",
+        "source_location": "zoo/models/dlinear.py: Model.forward (out = trend_out + seasonal_out; permute)",
+        "input_spec": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "output_spec": "out: (B, H, C)",
+        "weight_source": [],
+        "rationale": "将趋势和季节的线性预测结果逐元素相加，然后转置为 (B, H, C) 作为最终输出。"
+      }
+    ],
+    "dispositions": [
+      {
+        "name": "series_decomposition",
+        "disposition": "implement_new",
+        "target": "preprocessing",
+        "reason": "作为独立的预处理组件，分解输入为季节和趋势。"
+      },
+      {
+        "name": "linear_trend_projection",
+        "disposition": "merge_into",
+        "target": "encoder",
+        "reason": "与 linear_seasonal_projection 共同构成编码器的两个并行分支。"
+      },
+      {
+        "name": "linear_seasonal_projection",
+        "disposition": "merge_into",
+        "target": "encoder",
+        "reason": "与 linear_trend_projection 共同构成编码器的两个并行分支。"
+      },
+      {
+        "name": "additive_output_fusion",
+        "disposition": "merge_into",
+        "target": "postprocessing",
+        "reason": "作为后处理的一部分，负责融合两个分支的输出并调整维度。"
+      }
+    ],
+    "forward_plan": [
+      {
+        "order": 1,
+        "component": "preprocessing",
+        "input_from": "input x",
+        "output_to": "encoder",
+        "note": "分解为 seasonal 和 trend 两个张量，分别送入 encoder。"
+      },
+      {
+        "order": 2,
+        "component": "encoder",
+        "input_from": "preprocessing",
+        "output_to": "postprocessing",
+        "note": "两个线性层并行处理 seasonal 和 trend，输出 trend_out 和 seasonal_out。"
+      },
+      {
+        "order": 3,
+        "component": "postprocessing",
+        "input_from": "encoder",
+        "output_to": "output",
+        "note": "相加并转置得到最终预测。"
+      }
+    ],
+    "rejected": [
+      {
+        "name": "embedding_tokenization",
+        "reason": "DLinear 没有嵌入或分词步骤，输入直接进入分解。"
+      },
+      {
+        "name": "decoder",
+        "reason": "DLinear 没有解码器结构，预测由线性层直接输出。"
+      }
+    ],
+    "summary": "DLinear 模型将序列分解作为预处理，然后使用两个独立的线性层（编码器）分别对趋势和季节分量进行时间维度的线性预测，最后在后处理中相加并转置得到输出。没有嵌入、分词或解码器组件。"
+  },
+  "dec": {
+    "files": [
+      {
+        "path": "zoo/models/dlinear.py",
+        "content": "import torch\nimport torch.nn as nn\n\n\nclass MovingAvg(nn.Module):\n    \"\"\"沿时间维做移动平均，两端用边缘值复制补齐（与 official series_decomp 一致）。\"\"\"\n\n    def __init__(self, kernel_size):\n        super().__init__()\n        self.kernel_size = kernel_size\n        self.avg = nn.AvgPool1d(kernel_size=kernel_size, stride=1, padding=0)\n\n    def forward(self, x):\n        # x: (B, L, C)\n        pad = (self.kernel_size - 1) // 2\n        front = x[:, 0:1, :].repeat(1, pad, 1)\n        end = x[:, -1:, :].repeat(1, pad, 1)\n        x = torch.cat([front, x, end], dim=1)     # (B, L+2*pad, C)\n        x = self.avg(x.permute(0, 2, 1))          # (B, C, L)\n        return x.permute(0, 2, 1)\n\n\nclass SeriesDecomp(nn.Module):\n    \"\"\"趋势 = 移动平均；季节 = 原序列 - 趋势。\"\"\"\n\n    def __init__(self, kernel_size):\n        super().__init__()\n        self.moving_avg = MovingAvg(kernel_size)\n\n    def forward(self, x):\n        trend = self.moving_avg(x)\n        seasonal = x - trend\n        return seasonal, trend\n\n\nclass Model(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.decompsition = SeriesDecomp(configs.kernel_size)\n        self.linear_trend = nn.Linear(configs.seq_len, configs.pred_len)\n        self.linear_seasonal = nn.Linear(configs.seq_len, configs.pred_len)\n\n    def forward(self, x):\n        # x: (B, L, C)\n        seasonal, trend = self.decompsition(x)      # 各 (B, L, C)\n        trend_out = self.linear_trend(trend.permute(0, 2, 1))        # (B, C, H)\n        seasonal_out = self.linear_seasonal(seasonal.permute(0, 2, 1))\n        out = trend_out + seasonal_out\n        return out.permute(0, 2, 1)                 # (B, H, C)\n"
+      }
+    ],
+    "components": [
+      {
+        "name": "preprocessing",
+        "class_name": "SeriesDecomp",
+        "dimension": "B x L x C -> (B x L x C, B x L x C)",
+        "files": [
+          "zoo/models/dlinear.py"
+        ],
+        "source_location": "zoo/models/dlinear.py: SeriesDecomp.forward",
+        "input_spec": "x: (B, L, C)",
+        "output_spec": "seasonal: (B, L, C), trend: (B, L, C)",
+        "weight_mapping": {},
+        "adapter_notes": [],
+        "rationale": "序列分解作为预处理步骤，将输入分解为季节和趋势分量，后续分别处理。"
+      },
+      {
+        "name": "embedding_tokenization",
+        "class_name": "Identity",
+        "dimension": "no_op",
+        "files": [],
+        "source_location": "",
+        "input_spec": "seasonal: (B, L, C), trend: (B, L, C)",
+        "output_spec": "seasonal: (B, L, C), trend: (B, L, C)",
+        "weight_mapping": {},
+        "adapter_notes": [
+          "该组件为恒等映射，不改变张量。实际forward中此步骤被跳过，但为满足槽位要求而声明。"
+        ],
+        "rationale": "DLinear 没有嵌入或分词步骤，输入直接进入分解。"
+      },
+      {
+        "name": "encoder",
+        "class_name": "DLinearEncoder",
+        "dimension": "B x L x C (两个分量) -> B x C x H (两个分支)",
+        "files": [
+          "zoo/models/dlinear.py"
+        ],
+        "source_location": "zoo/models/dlinear.py: Model.forward (self.linear_trend, self.linear_seasonal)",
+        "input_spec": "seasonal: (B, L, C), trend: (B, L, C)",
+        "output_spec": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "weight_mapping": {
+          "linear_trend.weight": "linear_trend.weight",
+          "linear_trend.bias": "linear_trend.bias",
+          "linear_seasonal.weight": "linear_seasonal.weight",
+          "linear_seasonal.bias": "linear_seasonal.bias"
+        },
+        "adapter_notes": [
+          "输入为两个 (B, L, C) 张量，内部先转置为 (B, C, L) 再送入线性层，输出 (B, C, H)。"
+        ],
+        "rationale": "两个独立的线性层分别对趋势和季节分量进行时间维度的线性映射，是模型的主编码主干。"
+      },
+      {
+        "name": "decoder",
+        "class_name": "Identity",
+        "dimension": "no_op",
+        "files": [],
+        "source_location": "",
+        "input_spec": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "output_spec": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "weight_mapping": {},
+        "adapter_notes": [
+          "该组件为恒等映射，不改变张量。实际forward中此步骤被跳过，但为满足槽位要求而声明。"
+        ],
+        "rationale": "DLinear 没有解码器结构，预测由线性层直接输出。"
+      },
+      {
+        "name": "postprocessing",
+        "class_name": "DLinearPostprocessor",
+        "dimension": "(B, C, H) + (B, C, H) -> (B, H, C)",
+        "files": [
+          "zoo/models/dlinear.py"
+        ],
+        "source_location": "zoo/models/dlinear.py: Model.forward (out = trend_out + seasonal_out; permute)",
+        "input_spec": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "output_spec": "out: (B, H, C)",
+        "weight_mapping": {},
+        "adapter_notes": [],
+        "rationale": "将趋势和季节的线性预测结果逐元素相加，然后转置为 (B, H, C) 作为最终输出。"
+      }
+    ],
+    "forward_mappings": [
+      {
+        "order": 1,
+        "component": "preprocessing",
+        "input": "input x: (B, L, C)",
+        "output": "seasonal: (B, L, C), trend: (B, L, C)",
+        "adapter_note": ""
+      },
+      {
+        "order": 2,
+        "component": "embedding_tokenization",
+        "input": "seasonal: (B, L, C), trend: (B, L, C)",
+        "output": "seasonal: (B, L, C), trend: (B, L, C)",
+        "adapter_note": "恒等映射，无实际计算。"
+      },
+      {
+        "order": 3,
+        "component": "encoder",
+        "input": "seasonal: (B, L, C), trend: (B, L, C)",
+        "output": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "adapter_note": "内部将输入从 (B, L, C) 转置为 (B, C, L) 再送入线性层。"
+      },
+      {
+        "order": 4,
+        "component": "decoder",
+        "input": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "output": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "adapter_note": "恒等映射，无实际计算。"
+      },
+      {
+        "order": 5,
+        "component": "postprocessing",
+        "input": "trend_out: (B, C, H), seasonal_out: (B, C, H)",
+        "output": "out: (B, H, C)",
+        "adapter_note": "逐元素相加后转置。"
+      }
+    ],
+    "notes": "所有槽位均已覆盖。embedding_tokenization 和 decoder 为 no_op 恒等映射，不引入额外参数。encoder 内部包含转置适配，已在 adapter_notes 中说明。无其他未覆盖分支。"
+  },
+  "seconds": 79.8
+}

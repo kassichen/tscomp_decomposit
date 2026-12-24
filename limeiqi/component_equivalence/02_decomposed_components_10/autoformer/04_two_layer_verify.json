@@ -1,0 +1,159 @@
+{
+  "layer1_slots": {
+    "preprocessing": {
+      "slot": "preprocessing",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "seasonal_init_shape",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": null,
+      "note": ""
+    },
+    "embedding_tokenization": {
+      "slot": "embedding_tokenization",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "enc_emb",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_emb",
+          "expected_shape": [
+            2,
+            72,
+            64
+          ],
+          "got_shape": [
+            2,
+            72,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 4,
+        "mapped": 4,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "encoder": {
+      "slot": "encoder",
+      "is_noop": false,
+      "shape_ok": false,
+      "max_abs": null,
+      "allclose": false,
+      "verdict": "FAIL",
+      "error": "UnboundLocalError: cannot access local variable 'y' where it is not associated with a value",
+      "failure_category": "逻辑实现偏差",
+      "note": "encoder.py 第 117 行遗漏 `y = x` 赋值",
+      "checks": [],
+      "weight_transfer": {
+        "total": 22,
+        "mapped": 2,
+        "unmapped": [
+          "encoder.attn_layers.0.attention.query_projection.weight",
+          "encoder.attn_layers.0.attention.query_projection.bias",
+          "encoder.attn_layers.0.attention.key_projection.weight",
+          "encoder.attn_layers.0.attention.key_projection.bias",
+          "encoder.attn_layers.0.attention.value_projection.weight",
+          "encoder.attn_layers.0.attention.value_projection.bias",
+          "encoder.attn_layers.0.attention.out_projection.weight",
+          "encoder.attn_layers.0.attention.out_projection.bias",
+          "encoder.attn_layers.0.conv1.weight",
+          "encoder.attn_layers.0.conv2.weight",
+          "encoder.attn_layers.1.attention.query_projection.weight",
+          "encoder.attn_layers.1.attention.query_projection.bias",
+          "encoder.attn_layers.1.attention.key_projection.weight",
+          "encoder.attn_layers.1.attention.key_projection.bias",
+          "encoder.attn_layers.1.attention.value_projection.weight",
+          "encoder.attn_layers.1.attention.value_projection.bias",
+          "encoder.attn_layers.1.attention.out_projection.weight",
+          "encoder.attn_layers.1.attention.out_projection.bias",
+          "encoder.attn_layers.1.conv1.weight",
+          "encoder.attn_layers.1.conv2.weight"
+        ]
+      }
+    },
+    "decoder": {
+      "slot": "decoder",
+      "is_noop": false,
+      "shape_ok": false,
+      "max_abs": null,
+      "allclose": false,
+      "verdict": "FAIL",
+      "error": "UnboundLocalError: cannot access local variable 'y' where it is not associated with a value",
+      "failure_category": "逻辑实现偏差",
+      "note": "decoder.py 第 48 行遗漏 `y = x` 赋值",
+      "checks": [],
+      "weight_transfer": {
+        "total": 23,
+        "mapped": 23,
+        "unmapped": []
+      }
+    },
+    "postprocessing": {
+      "slot": "postprocessing",
+      "is_noop": false,
+      "shape_ok": false,
+      "max_abs": null,
+      "allclose": false,
+      "verdict": "FAIL",
+      "error": "AttributeError: 'Postprocessing' object has no attribute 'pred_len'",
+      "failure_category": "逻辑实现偏差",
+      "note": "Postprocessing.__init__ 漏传/漏存 self.pred_len",
+      "checks": [],
+      "weight_transfer": null
+    }
+  },
+  "layer2_reassembly": {
+    "checkpoint": "end_to_end_reassembly",
+    "shape_ok": false,
+    "max_abs": null,
+    "allclose": false,
+    "error": "UnboundLocalError: cannot access local variable 'y' where it is not associated with a value",
+    "failure_category": "逻辑实现偏差"
+  },
+  "model_key": "autoformer",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\autoformer_20261218_172729",
+  "status": "OK"
+}

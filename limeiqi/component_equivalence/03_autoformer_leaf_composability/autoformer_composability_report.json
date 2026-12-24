@@ -1,0 +1,513 @@
+{
+  "source_run": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence\\runs\\autoformer_20261204_022534",
+  "config": {
+    "task_name": "long_term_forecast",
+    "seq_len": 96,
+    "label_len": 48,
+    "pred_len": 24,
+    "enc_in": 7,
+    "dec_in": 7,
+    "c_out": 7,
+    "d_model": 64,
+    "n_heads": 4,
+    "e_layers": 2,
+    "d_layers": 1,
+    "d_ff": 128,
+    "moving_avg": 25,
+    "factor": 3,
+    "distil": true,
+    "dropout": 0.1,
+    "embed": "timeF",
+    "freq": "h",
+    "activation": "gelu",
+    "output_attention": false,
+    "num_class": 10,
+    "top_k": 3,
+    "num_kernels": 6,
+    "down_sampling_layers": 2,
+    "down_sampling_window": 2,
+    "down_sampling_method": "avg",
+    "channel_independence": 1,
+    "decomp_method": "moving_avg",
+    "use_norm": 1,
+    "p_hidden_dims": [
+      64,
+      64
+    ],
+    "p_hidden_layers": 2,
+    "seg_len": 12,
+    "win_size": 2
+  },
+  "composability_tests": {
+    "Test0_raw_#4_standalone_check": {
+      "formula": "Raw unpatched #4 (AutoCorrelationBlock) forward on 3D (B, L, d_model)",
+      "checks": [],
+      "raw_error": "ValueError: not enough values to unpack (expected 4, got 3)",
+      "all_pass": false,
+      "diagnosis": "原 #4 auto_correlation_block.py 第 31 行误写 `_, S, _, _ = values.shape`（在 3D->4D view 之前按 4D 解包），导致 #4 无法直接参与叶子拼装；而 #6/#8 在原报告中通过是因为它们在各自文件内私自重写了 `_AutoCorrelationLayer`，未调用 #4。"
+    },
+    "Test0b_raw_#5_standalone_check": {
+      "formula": "Raw unpatched #5 (ConvFeedForward) output shape on (B, L, d_model)",
+      "checks": [],
+      "expected_shape": [
+        2,
+        96,
+        64
+      ],
+      "got_shape": [
+        2,
+        64,
+        96
+      ],
+      "all_pass": false,
+      "diagnosis": "原 #5 conv_feed_forward.py 第 23 行误写 `.transpose(-1, 2)`（3D 张量上 dim -1 == dim 2 为空操作），导致输出形状为 (B, d_model, L) 而非 (B, L, d_model)，无法与残差 `x + y` 相加；而 #6/#8 因私自内联 conv1/conv2 未调用 #5，掩盖了该叶子缺陷。"
+    },
+    "TestA_enc_layer_leaves_to_#6": {
+      "formula": "#6 (ProgressiveEncoderLayer) ≡ #4 (AutoCorrelationBlock) -> res+#1 -> #5 (ConvFeedForward) -> res+#1",
+      "checks": [
+        {
+          "checkpoint": "layer0: leaves(#4->#1->#5->#1) vs #6",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "layer0: leaves(#4->#1->#5->#1) vs native",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "layer1: leaves(#4->#1->#5->#1) vs #6",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "layer1: leaves(#4->#1->#5->#1) vs native",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "all_pass": true
+    },
+    "TestB_enc_stack_#6_to_#8": {
+      "formula": "#8 (AutoformerEncoder) ≡ #6 × e_layers -> #7 (SeasonalLayerNorm)",
+      "checks": [
+        {
+          "checkpoint": "#6×2->#7 vs #8",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "#6×2->#7 vs native encoder",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "all_pass": true
+    },
+    "TestC_enc_stack_pure_leaves_to_#8": {
+      "formula": "#8 (AutoformerEncoder) ≡ (#4->#1->#5->#1) × e_layers -> #7",
+      "checks": [
+        {
+          "checkpoint": "pure_leaves×2->#7 vs #8",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "pure_leaves×2->#7 vs native encoder",
+          "expected_shape": [
+            2,
+            96,
+            64
+          ],
+          "got_shape": [
+            2,
+            96,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "all_pass": true
+    },
+    "TestD_dec_layer_leaves_to_#9": {
+      "formula": "#9 (ProgressiveDecoderLayer) ≡ #4(self)->#1 -> #4(cross)->#1 -> #5->#1 + trend_proj",
+      "checks": [
+        {
+          "checkpoint": "dec_layer0 seasonal: leaves vs #9",
+          "expected_shape": [
+            2,
+            72,
+            64
+          ],
+          "got_shape": [
+            2,
+            72,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_layer0 trend: leaves vs #9",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_layer0 seasonal: leaves vs native",
+          "expected_shape": [
+            2,
+            72,
+            64
+          ],
+          "got_shape": [
+            2,
+            72,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_layer0 trend: leaves vs native",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "all_pass": true
+    },
+    "TestE_dec_stack_to_#10": {
+      "formula": "#10 (AutoformerDecoder) ≡ #9 × d_layers -> #7 -> out_proj (and pure leaves)",
+      "checks": [
+        {
+          "checkpoint": "dec_stack seasonal: #9->#7->proj vs #10",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_stack trend: #9+acc vs #10",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_stack seasonal: pure_leaves->#7->proj vs native",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        },
+        {
+          "checkpoint": "dec_stack trend: pure_leaves+acc vs native",
+          "expected_shape": [
+            2,
+            72,
+            7
+          ],
+          "got_shape": [
+            2,
+            72,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "all_pass": true
+    },
+    "TestF_full_pure_leaf_forecast": {
+      "formula": "Autoformer ≡ #2 -> #3 -> [(#4->#1->#5->#1)×2 -> #7] -> [(#4->#1->#4->#1->#5->#1+t_proj) -> #7->out_proj] -> #11（全程不调用 #6/#8/#9/#10）",
+      "checks": [
+        {
+          "checkpoint": "full_model_pure_leaf_assembly vs native_autoformer",
+          "expected_shape": [
+            2,
+            24,
+            7
+          ],
+          "got_shape": [
+            2,
+            24,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "all_pass": true
+    }
+  },
+  "code_nesting_audit": {
+    "auto_correlation_block.py": {
+      "public_classes": [
+        "AutoCorrelationBlock"
+      ],
+      "private_inline_classes": [],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "autoformer_decoder.py": {
+      "public_classes": [
+        "AutoformerDecoder"
+      ],
+      "private_inline_classes": [
+        "_DecoderLayer",
+        "_AutoCorrelationLayer",
+        "_MovingAverage",
+        "_SeriesDecomposition",
+        "_SeasonalLayerNorm"
+      ],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "autoformer_encoder.py": {
+      "public_classes": [
+        "AutoformerEncoder"
+      ],
+      "private_inline_classes": [
+        "_EncoderLayer",
+        "_AutoCorrelationLayer",
+        "_MovingAverage",
+        "_SeriesDecomposition",
+        "_SeasonalLayerNorm"
+      ],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "classification_head.py": {
+      "public_classes": [
+        "ClassificationHead"
+      ],
+      "private_inline_classes": [],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "conv_feed_forward.py": {
+      "public_classes": [
+        "ConvFeedForward"
+      ],
+      "private_inline_classes": [],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "data_embedding_without_position.py": {
+      "public_classes": [
+        "DataEmbeddingWithoutPosition"
+      ],
+      "private_inline_classes": [
+        "_TokenEmbedding",
+        "_FixedEmbedding",
+        "_TemporalEmbedding",
+        "_TimeFeatureEmbedding"
+      ],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "dual_branch_reconstruction.py": {
+      "public_classes": [
+        "DualBranchReconstruction"
+      ],
+      "private_inline_classes": [],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "forecast_dual_initialization.py": {
+      "public_classes": [
+        "ForecastDualInitialization"
+      ],
+      "private_inline_classes": [],
+      "sibling_component_imports": [
+        "series_decomposition"
+      ],
+      "reuses_leaf_via_import": true
+    },
+    "imputation_anomaly_projection.py": {
+      "public_classes": [
+        "ImputationAnomalyProjection"
+      ],
+      "private_inline_classes": [],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "progressive_decoder_layer.py": {
+      "public_classes": [
+        "ProgressiveDecoderLayer"
+      ],
+      "private_inline_classes": [
+        "_AutoCorrelationLayer",
+        "_MovingAverage",
+        "_SeriesDecomposition"
+      ],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "progressive_encoder_layer.py": {
+      "public_classes": [
+        "ProgressiveEncoderLayer"
+      ],
+      "private_inline_classes": [
+        "_AutoCorrelationLayer",
+        "_MovingAverage",
+        "_SeriesDecomposition"
+      ],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "seasonal_layer_norm.py": {
+      "public_classes": [
+        "SeasonalLayerNorm"
+      ],
+      "private_inline_classes": [],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    },
+    "series_decomposition.py": {
+      "public_classes": [
+        "SeriesDecomposition"
+      ],
+      "private_inline_classes": [
+        "_MovingAverage"
+      ],
+      "sibling_component_imports": [],
+      "reuses_leaf_via_import": false
+    }
+  },
+  "summary": {
+    "all_tests_pass": false,
+    "max_abs_across_all_checks": 0.0
+  }
+}

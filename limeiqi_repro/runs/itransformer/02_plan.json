@@ -1,0 +1,146 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "B: batch, L: seq_len, C: enc_in",
+      "source_location": "no_op",
+      "input_spec": "(B, L, C) 原始时间序列",
+      "output_spec": "(B, L, C) 原始时间序列（无变化）",
+      "weight_source": [],
+      "rationale": "iTransformer 源码中没有显式的预处理（如归一化、分解等），输入直接进入嵌入层。因此该槽位规划为 no_op，保持数据不变。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "B: batch, C: enc_in (变量数), L: seq_len, d: d_model",
+      "source_location": "zoo/models/itransformer.py: Model.__init__: self.embed = nn.Linear(configs.seq_len, configs.d_model); self.pos = nn.Parameter(...); Model.forward: h = x.permute(0,2,1); h = self.embed(h) + self.pos",
+      "input_spec": "(B, L, C) 原始时间序列",
+      "output_spec": "(B, C, d) 每个变量对应的d维token表示",
+      "weight_source": [
+        "self.embed.weight",
+        "self.embed.bias",
+        "self.pos"
+      ],
+      "rationale": "将每个变量的整条历史序列（L）通过线性层映射到d_model维，作为该变量的token表示，并加上可学习的位置编码。输入从(B, L, C)转置为(B, C, L)后，对每个变量独立做线性变换，输出(B, C, d)。这是iTransformer的核心创新：倒置注意力中的变量token化。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "B: batch, C: enc_in (变量数), d: d_model",
+      "source_location": "zoo/models/itransformer.py: Model.__init__: self.encoder = nn.TransformerEncoder(...); Model.forward: h = self.encoder(h)",
+      "input_spec": "(B, C, d) 变量token序列",
+      "output_spec": "(B, C, d) 编码后的变量表示",
+      "weight_source": [
+        "self.encoder.layers.*.self_attn.*",
+        "self.encoder.layers.*.linear1.*",
+        "self.encoder.layers.*.linear2.*",
+        "self.encoder.layers.*.norm1.*",
+        "self.encoder.layers.*.norm2.*"
+      ],
+      "rationale": "标准Transformer编码器，在变量维度（C）上做自注意力，建模多变量之间的相关性。输入(B, C, d)，输出(B, C, d)。这是模型的核心编码阶段，负责捕捉跨变量依赖关系。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "",
+      "source_location": "no_op",
+      "input_spec": "无",
+      "output_spec": "无",
+      "weight_source": [],
+      "rationale": "iTransformer 没有显式的解码器阶段。编码器输出直接送入预测头，因此该槽位规划为 no_op。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "B: batch, C: enc_in, d: d_model, H: pred_len",
+      "source_location": "zoo/models/itransformer.py: Model.__init__: self.head = nn.Linear(configs.d_model, configs.pred_len); Model.forward: y = self.head(h); return y.permute(0, 2, 1)",
+      "input_spec": "(B, C, d) 编码后的变量表示",
+      "output_spec": "(B, H, C) 预测的未来序列",
+      "weight_source": [
+        "self.head.weight",
+        "self.head.bias"
+      ],
+      "rationale": "预测头：将每个变量的d维表示线性映射到pred_len步，然后转置回(B, H, C)格式作为最终输出。该组件包含线性预测头和输出reshape，符合postprocessing的定义。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "embedding_tokenization",
+      "disposition": "implement_new",
+      "target": "",
+      "reason": "iTransformer的核心创新，需要独立实现为embedding_tokenization组件。"
+    },
+    {
+      "name": "encoder",
+      "disposition": "implement_new",
+      "target": "",
+      "reason": "标准Transformer编码器，需要独立实现为encoder组件。"
+    },
+    {
+      "name": "postprocessing",
+      "disposition": "implement_new",
+      "target": "",
+      "reason": "包含预测头和输出reshape，需要独立实现为postprocessing组件。"
+    },
+    {
+      "name": "preprocessing",
+      "disposition": "reject_glue",
+      "target": "",
+      "reason": "源码中没有显式预处理，规划为no_op。"
+    },
+    {
+      "name": "decoder",
+      "disposition": "reject_glue",
+      "target": "",
+      "reason": "iTransformer没有解码器阶段，规划为no_op。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "输入数据 (B, L, C)",
+      "output_to": "embedding_tokenization",
+      "note": "no_op，数据直接传递。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "preprocessing",
+      "output_to": "encoder",
+      "note": "将(B, L, C)转置为(B, C, L)，线性映射到d维并加位置编码，输出(B, C, d)。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "embedding_tokenization",
+      "output_to": "postprocessing",
+      "note": "在变量维度上做自注意力，输出(B, C, d)。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "encoder",
+      "output_to": "postprocessing",
+      "note": "no_op，数据直接传递。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "decoder",
+      "output_to": "最终输出 (B, H, C)",
+      "note": "线性映射到pred_len步并转置回(B, H, C)。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "显式预处理（归一化/分解）",
+      "reason": "iTransformer源码中没有显式的预处理阶段，输入直接进入嵌入层。"
+    },
+    {
+      "name": "解码器阶段",
+      "reason": "iTransformer没有显式的解码器，编码器输出直接送入预测头。"
+    },
+    {
+      "name": "预测头作为解码器",
+      "reason": "预测头是线性映射，属于postprocessing，不能冒充decoder。"
+    }
+  ],
+  "summary": "iTransformer采用倒置注意力架构：将每个变量的整条历史序列视为一个token（通过线性嵌入），然后在变量之间进行Transformer自注意力编码，最后用线性头直接预测每个变量的未来序列。该模型没有显式的预处理（如归一化/分解）和解码阶段，核心机制为嵌入/分词、编码器和预测头。规划中preprocessing和decoder为no_op，embedding_tokenization、encoder和postprocessing为实际组件。"
+}

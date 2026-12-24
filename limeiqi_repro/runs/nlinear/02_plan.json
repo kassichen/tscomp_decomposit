@@ -1,0 +1,120 @@
+{
+  "components": [
+    {
+      "name": "preprocessing",
+      "dimension": "batch, seq_len, channels",
+      "source_location": "zoo/models/nlinear.py: forward, lines 16-17",
+      "input_spec": "x: (B, L, C)",
+      "output_spec": "x_centered: (B, L, C)",
+      "weight_source": [],
+      "rationale": "减去最后一个时间步的值，实现去趋势操作，使线性层只学习增量变化，缓解分布漂移。该操作无可训练权重。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "dimension": "N/A",
+      "source_location": "N/A",
+      "input_spec": "N/A",
+      "output_spec": "N/A",
+      "weight_source": [],
+      "rationale": "NLinear 模型没有独立的 embedding 或 tokenization 阶段，输入直接进入预处理。"
+    },
+    {
+      "name": "encoder",
+      "dimension": "batch, channels, seq_len -> batch, channels, pred_len",
+      "source_location": "zoo/models/nlinear.py: __init__, line 13; forward, line 18",
+      "input_spec": "x_centered permuted: (B, C, L)",
+      "output_spec": "y: (B, C, H)",
+      "weight_source": [
+        "self.linear.weight",
+        "self.linear.bias"
+      ],
+      "rationale": "单一线性层作为编码主干，将输入序列长度映射到预测长度，作用于通道维度上。这是模型唯一的可训练组件。"
+    },
+    {
+      "name": "decoder",
+      "dimension": "N/A",
+      "source_location": "N/A",
+      "input_spec": "N/A",
+      "output_spec": "N/A",
+      "weight_source": [],
+      "rationale": "NLinear 没有独立的解码器阶段，编码器输出直接进入后处理。"
+    },
+    {
+      "name": "postprocessing",
+      "dimension": "batch, pred_len, channels",
+      "source_location": "zoo/models/nlinear.py: forward, line 20",
+      "input_spec": "y permuted: (B, H, C), seq_last: (B, 1, C)",
+      "output_spec": "final_output: (B, H, C)",
+      "weight_source": [],
+      "rationale": "加回之前减去的最后一个时间步的值，恢复趋势分量，完成残差恢复。该操作无可训练权重。"
+    }
+  ],
+  "dispositions": [
+    {
+      "name": "last_value_subtraction",
+      "disposition": "merge_into",
+      "target": "preprocessing",
+      "reason": "该机制是预处理阶段的核心操作，合并到 preprocessing 组件中。"
+    },
+    {
+      "name": "linear_encoder",
+      "disposition": "merge_into",
+      "target": "encoder",
+      "reason": "线性层是编码阶段的唯一组件，直接作为 encoder。"
+    },
+    {
+      "name": "last_value_addition",
+      "disposition": "merge_into",
+      "target": "postprocessing",
+      "reason": "该机制是后处理阶段的核心操作，合并到 postprocessing 组件中。"
+    }
+  ],
+  "forward_plan": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input_from": "input x (B, L, C)",
+      "output_to": "encoder",
+      "note": "取 x[:, -1:, :] 并 detach，然后 x = x - seq_last，输出 x_centered (B, L, C)。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input_from": "N/A",
+      "output_to": "N/A",
+      "note": "no_op，无操作。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input_from": "preprocessing",
+      "output_to": "postprocessing",
+      "note": "将 x_centered 置换为 (B, C, L)，输入线性层，输出 y (B, C, H)，再置换回 (B, H, C)。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input_from": "N/A",
+      "output_to": "N/A",
+      "note": "no_op，无操作。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input_from": "encoder, preprocessing (seq_last)",
+      "output_to": "output",
+      "note": "y = y + seq_last，加回趋势，得到最终输出 (B, H, C)。"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "独立的 embedding 层",
+      "reason": "NLinear 没有 embedding 或 tokenization 阶段，输入直接使用原始数值。"
+    },
+    {
+      "name": "独立的 decoder 阶段",
+      "reason": "NLinear 没有解码器，线性层输出直接作为预测结果。"
+    }
+  ],
+  "summary": "NLinear 模型采用粗粒度固定槽位规划：preprocessing 通过减去最后一个时间步的值实现去趋势，encoder 使用单一线性层进行序列映射，postprocessing 加回趋势值。embedding_tokenization 和 decoder 均为 no_op。模型结构简洁，仅 encoder 包含可训练权重。"
+}

@@ -1,0 +1,12 @@
+{
+  "model": "PATCHTST",
+  "source": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\models\\original_models\\transformer_models\\patchtst.py",
+  "llm": "MiniMax-M2.7-highspeed",
+  "total_tokens": {
+    "input": 11548,
+    "output": 16408
+  },
+  "prompt_set": "coarse fixed slots",
+  "granularity": "coarse",
+  "pool_isolation": "从零拆：全程未注入任何已有组件池"
+}

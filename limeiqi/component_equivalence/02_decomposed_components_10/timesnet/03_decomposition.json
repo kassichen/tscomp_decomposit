@@ -1,0 +1,318 @@
+{
+  "files": [
+    {
+      "path": "preprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\n\n\nclass Preprocessing(nn.Module):\n    '''Task-specific normalization for TIMEsNet.'''\n\n    def __init__(self, task_name):\n        super().__init__()\n        self.task_name = task_name\n\n    def forward(self, x_enc, mask=None):\n        if self.task_name in ('long_term_forecast', 'short_term_forecast', 'anomaly_detection'):\n            means = x_enc.mean(dim=1, keepdim=True).detach()\n            x_enc = x_enc.sub(means)\n            stdev = torch.sqrt(\n                torch.var(x_enc, dim=1, keepdim=True, unbiased=False) + 1e-5\n            )\n            return x_enc.div(stdev), means, stdev\n\n        if self.task_name == 'imputation':\n            if mask is None:\n                raise ValueError('mask is required for imputation')\n            valid_count = torch.sum(mask == 1, dim=1).unsqueeze(1).clamp_min(1)\n            # Preserve the source implementation: all x_enc values contribute\n            # to the mean, while the variance uses the masked sequence.\n            means = (torch.sum(x_enc, dim=1) / valid_count.squeeze(1)).unsqueeze(1).detach()\n            x_enc = x_enc.sub(means)\n            x_enc = x_enc.masked_fill(mask == 0, 0)\n            stdev = torch.sqrt(\n                torch.sum(x_enc * x_enc, dim=1) / valid_count.squeeze(1) + 1e-5\n            ).unsqueeze(1).detach()\n            return x_enc.div(stdev), means, stdev\n\n        # Classification intentionally bypasses normalization.\n        return x_enc, None, None\n"
+    },
+    {
+      "path": "embedding_tokenization.py",
+      "content": "import math\nimport torch\nimport torch.nn as nn\n\n\nclass PositionalEmbedding(nn.Module):\n    def __init__(self, d_model, max_len=5000):\n        super().__init__()\n        pe = torch.zeros(max_len, d_model).float()\n        pe.requires_grad = False\n        position = torch.arange(0, max_len).float().unsqueeze(1)\n        div_term = (\n            torch.arange(0, d_model, 2).float() * -(math.log(10000.0) / d_model)\n        ).exp()\n        pe[:, 0::2] = torch.sin(position * div_term)\n        pe[:, 1::2] = torch.cos(position * div_term)\n        self.register_buffer('pe', pe.unsqueeze(0))\n\n    def forward(self, x):\n        return self.pe[:, :x.size(1)]\n\n\nclass TokenEmbedding(nn.Module):\n    def __init__(self, c_in, d_model):\n        super().__init__()\n        padding = 1 if torch.__version__ >= '1.5.0' else 2\n        self.token_conv = nn.Conv1d(\n            c_in, d_model, kernel_size=3, padding=padding,\n            padding_mode='circular', bias=False\n        )\n        for module in self.modules():\n            if isinstance(module, nn.Conv1d):\n                nn.init.kaiming_normal_(\n                    module.weight, mode='fan_in', nonlinearity='leaky_relu'\n                )\n\n    def forward(self, x):\n        x = self.token_conv(x.permute(0, 2, 1)).transpose(1, 2)\n        return x\n\n\nclass FixedEmbedding(nn.Module):\n    def __init__(self, c_in, d_model):\n        super().__init__()\n        weight = torch.zeros(c_in, d_model).float()\n        weight.requires_grad = False\n        position = torch.arange(0, c_in).float().unsqueeze(1)\n        div_term = (\n            torch.arange(0, d_model, 2).float() * -(math.log(10000.0) / d_model)\n        ).exp()\n        weight[:, 0::2] = torch.sin(position * div_term)\n        weight[:, 1::2] = torch.cos(position * div_term)\n        self.emb = nn.Embedding(c_in, d_model)\n        self.emb.weight = nn.Parameter(weight, requires_grad=False)\n\n    def forward(self, x):\n        return self.emb(x).detach()\n\n\nclass TemporalEmbedding(nn.Module):\n    def __init__(self, d_model, embed_type='fixed', freq='h'):\n        super().__init__()\n        minute_size, hour_size = 4, 24\n        weekday_size, day_size, month_size = 7, 32, 13\n        embedding_class = FixedEmbedding if embed_type == 'fixed' else nn.Embedding\n        if freq == 't':\n            self.minute_embed = embedding_class(minute_size, d_model)\n        self.hour_embed = embedding_class(hour_size, d_model)\n        self.weekday_embed = embedding_class(weekday_size, d_model)\n        self.day_embed = embedding_class(day_size, d_model)\n        self.month_embed = embedding_class(month_size, d_model)\n\n    def forward(self, x):\n        x = x.long()\n        minute_x = self.minute_embed(x[:, :, 4]) if hasattr(self, 'minute_embed') else 0.0\n        hour_x = self.hour_embed(x[:, :, 3])\n        weekday_x = self.weekday_embed(x[:, :, 2])\n        day_x = self.day_embed(x[:, :, 1])\n        month_x = self.month_embed(x[:, :, 0])\n        return hour_x + weekday_x + day_x + month_x + minute_x\n\n\nclass TimeFeatureEmbedding(nn.Module):\n    def __init__(self, d_model, embed_type='timeF', freq='h'):\n        super().__init__()\n        freq_map = {\n            'h': 4, 't': 5, 's': 6, 'm': 1,\n            'a': 1, 'w': 2, 'd': 3, 'b': 3\n        }\n        self.embed = nn.Linear(freq_map[freq], d_model, bias=False)\n\n    def forward(self, x):\n        return self.embed(x)\n\n\nclass DataEmbedding(nn.Module):\n    def __init__(self, c_in, d_model, embed_type='fixed', freq='h', dropout=0.1):\n        super().__init__()\n        self.value_embedding = TokenEmbedding(c_in, d_model)\n        self.position_embedding = PositionalEmbedding(d_model)\n        if embed_type == 'timeF':\n            self.temporal_embedding = TimeFeatureEmbedding(d_model, embed_type, freq)\n        else:\n            self.temporal_embedding = TemporalEmbedding(\n                d_model, embed_type=embed_type, freq=freq\n            )\n        self.dropout = nn.Dropout(p=dropout)\n\n    def forward(self, x, x_mark):\n        if x_mark is None:\n            x = self.value_embedding(x) + self.position_embedding(x)\n        else:\n            x = (\n                self.value_embedding(x)\n                + self.temporal_embedding(x_mark)\n                + self.position_embedding(x)\n            )\n        return self.dropout(x)\n\n\nclass EmbeddingTokenization(nn.Module):\n    '''Value, positional and temporal embedding plus forecast-time expansion.'''\n\n    def __init__(self, configs):\n        super().__init__()\n        self.task_name = configs.task_name\n        self.seq_len = configs.seq_len\n        self.pred_len = configs.pred_len\n        self.data_embedding = DataEmbedding(\n            configs.enc_in, configs.d_model, configs.embed,\n            configs.freq, configs.dropout\n        )\n        if self.task_name in ('long_term_forecast', 'short_term_forecast'):\n            self.predict_linear = nn.Linear(\n                self.seq_len, self.pred_len + self.seq_len\n            )\n\n    def forward(self, x, x_mark=None):\n        tokens = self.data_embedding(x, x_mark)\n        if self.task_name in ('long_term_forecast', 'short_term_forecast'):\n            tokens = self.predict_linear(\n                tokens.permute(0, 2, 1)\n            ).permute(0, 2, 1)\n        return tokens\n"
+    },
+    {
+      "path": "encoder.py",
+      "content": "import numpy as np\nimport torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass InceptionBlockV1(nn.Module):\n    def __init__(self, in_channels, out_channels, num_kernels=6):\n        super().__init__()\n        kernels = []\n        for index in range(num_kernels):\n            kernels.append(\n                nn.Conv2d(\n                    in_channels, out_channels,\n                    kernel_size=2 * index + 1, padding=index\n                )\n            )\n        self.kernels = nn.ModuleList(kernels)\n        for module in self.modules():\n            if isinstance(module, nn.Conv2d):\n                nn.init.kaiming_normal_(\n                    module.weight, mode='fan_out', nonlinearity='relu'\n                )\n                if module.bias is not None:\n                    nn.init.constant_(module.bias, 0)\n\n    def forward(self, x):\n        outputs = [kernel(x) for kernel in self.kernels]\n        return torch.stack(outputs, dim=-1).mean(-1)\n\n\ndef fft_for_period(x, k=2):\n    xf = torch.fft.rfft(x, dim=1)\n    frequency_list = abs(xf).mean(0).mean(-1)\n    frequency_list[0] = 0\n    _, top_list = torch.topk(frequency_list, k)\n    top_list = top_list.detach().cpu().numpy()\n    # A zero frequency index would otherwise cause a division by zero.\n    # The clamp is inactive for the normal non-zero selected frequencies.\n    period = np.maximum(x.shape[1] // top_list, 1)\n    return period, abs(xf).mean(-1)[:, top_list]\n\n\nclass TimesBlock(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.seq_len = configs.seq_len\n        self.pred_len = configs.pred_len\n        self.k = configs.top_k\n        self.conv = nn.Sequential(\n            InceptionBlockV1(\n                configs.d_model, configs.d_ff,\n                num_kernels=configs.num_kernels\n            ),\n            nn.GELU(),\n            InceptionBlockV1(\n                configs.d_ff, configs.d_model,\n                num_kernels=configs.num_kernels\n            )\n        )\n\n    def forward(self, x):\n        batch_size, sequence_length, variable_count = x.size()\n        period_list, period_weight = fft_for_period(x, self.k)\n        branch_outputs = []\n\n        for index in range(self.k):\n            period = int(period_list[index])\n            target_length = self.seq_len + self.pred_len\n            if target_length % period != 0:\n                length = ((target_length // period) + 1) * period\n                padding = torch.zeros(\n                    (batch_size, length - target_length, variable_count),\n                    dtype=x.dtype, device=x.device\n                )\n                branch = torch.cat([x, padding], dim=1)\n            else:\n                length = target_length\n                branch = x\n\n            # [B,T,N] -> [B,N,T/p,p] period grid.\n            branch = branch.reshape(\n                batch_size, length // period, period, variable_count\n            ).permute(0, 3, 1, 2).contiguous()\n            branch = self.conv(branch)\n\n            # [B,N,T/p,p] -> [B,T,N].\n            branch = branch.permute(0, 2, 3, 1).reshape(\n                batch_size, -1, variable_count\n            )\n            branch_outputs.append(branch[:, :target_length, :])\n\n        stacked = torch.stack(branch_outputs, dim=-1)\n        period_weight = F.softmax(period_weight, dim=1)\n        period_weight = period_weight.unsqueeze(1).unsqueeze(1).repeat(\n            1, sequence_length, variable_count, 1\n        )\n        output = torch.sum(stacked * period_weight, dim=-1)\n        return output + x\n\n\nclass Encoder(nn.Module):\n    '''FFT period discovery and multi-scale 2-D convolution encoder.'''\n\n    def __init__(self, configs):\n        super().__init__()\n        self.seq_len = configs.seq_len\n        self.pred_len = configs.pred_len\n        self.blocks = nn.ModuleList([\n            TimesBlock(configs) for _ in range(configs.e_layers)\n        ])\n        self.layer_norm = nn.LayerNorm(configs.d_model)\n\n    def forward(self, x):\n        output = x\n        for block in self.blocks:\n            output = self.layer_norm(block(output))\n        return output\n"
+    },
+    {
+      "path": "decoder.py",
+      "content": "import torch.nn as nn\n\n\nclass Decoder(nn.Module):\n    '''Explicit no-op slot. TIMEsNet has no autoregressive decoder.'''\n\n    def forward(self, x):\n        return x\n"
+    },
+    {
+      "path": "postprocessing.py",
+      "content": "import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\nclass Postprocessing(nn.Module):\n    '''Task-specific output heads and inverse normalization.'''\n\n    def __init__(self, configs):\n        super().__init__()\n        self.task_name = configs.task_name\n        self.seq_len = configs.seq_len\n        self.pred_len = configs.pred_len\n        self.c_out = configs.c_out\n        if self.task_name in ('long_term_forecast', 'short_term_forecast'):\n            self.projection = nn.Linear(configs.d_model, configs.c_out, bias=True)\n        elif self.task_name in ('imputation', 'anomaly_detection'):\n            self.projection = nn.Linear(configs.d_model, configs.c_out, bias=True)\n        elif self.task_name == 'classification':\n            self.act = F.gelu\n            self.dropout = nn.Dropout(configs.dropout)\n            self.projection = nn.Linear(\n                configs.d_model * configs.seq_len, configs.num_class\n            )\n        else:\n            raise ValueError(f'Unsupported task_name: {self.task_name}')\n\n    def _inverse_normalize(self, output, means, stdev):\n        if means is None or stdev is None:\n            raise ValueError('Inverse normalization requires means and stdev')\n        output_channels = output.shape[-1]\n        if output_channels != means.shape[-1]:\n            raise ValueError(\n                'Inverse normalization requires c_out to equal the number of variables'\n            )\n        output_length = output.shape[1]\n        scale = stdev[:, 0, :].unsqueeze(1).repeat(1, output_length, 1)\n        center = means[:, 0, :].unsqueeze(1).repeat(1, output_length, 1)\n        return output.mul(scale).add(center)\n\n    def forward(self, encoded, means=None, stdev=None, x_mark_enc=None):\n        if self.task_name in ('long_term_forecast', 'short_term_forecast'):\n            output = self.projection(encoded)\n            output = self._inverse_normalize(output, means, stdev)\n            return output[:, -self.pred_len:, :]\n\n        if self.task_name in ('imputation', 'anomaly_detection'):\n            output = self.projection(encoded)\n            return self._inverse_normalize(output, means, stdev)\n\n        if self.task_name == 'classification':\n            if x_mark_enc is None:\n                raise ValueError('x_mark_enc is required for classification')\n            if encoded.shape[1] != self.seq_len:\n                raise ValueError('Classification expects sequence length seq_len')\n            output = self.act(encoded)\n            output = self.dropout(output)\n            output = output * x_mark_enc.unsqueeze(-1)\n            output = output.reshape(output.shape[0], -1)\n            return self.projection(output)\n\n        raise ValueError(f'Unsupported task_name: {self.task_name}')\n"
+    },
+    {
+      "path": "timesnet_assembled.py",
+      "content": "import torch\nimport torch.nn as nn\n\nfrom preprocessing import Preprocessing\nfrom embedding_tokenization import EmbeddingTokenization\nfrom encoder import Encoder\nfrom decoder import Decoder\nfrom postprocessing import Postprocessing\n\n\ndef remap_original_state_dict(state_dict):\n    '''Map the original Model state_dict keys into the five fixed slots.'''\n    remapped = {}\n    for key, value in state_dict.items():\n        if key.startswith('enc_embedding.'):\n            new_key = 'embedding_tokenization.data_embedding.' + key[len('enc_embedding.'):]\n        elif key.startswith('predict_linear.'):\n            new_key = 'embedding_tokenization.' + key\n        elif key.startswith('model.'):\n            new_key = 'encoder.blocks.' + key[len('model.'):]\n        elif key.startswith('layer_norm.'):\n            new_key = 'encoder.' + key\n        elif key.startswith('projection.'):\n            new_key = 'postprocessing.' + key\n        else:\n            new_key = key\n        remapped[new_key] = value\n    return remapped\n\n\nclass TimesNetSlots(nn.Module):\n    def __init__(self, configs):\n        super().__init__()\n        self.configs = configs\n        self.task_name = configs.task_name\n        self.preprocessing = Preprocessing(configs.task_name)\n        self.embedding_tokenization = EmbeddingTokenization(configs)\n        self.encoder = Encoder(configs)\n        self.decoder = Decoder()\n        self.postprocessing = Postprocessing(configs)\n\n    def load_original_state_dict(self, state_dict, strict=True):\n        return self.load_state_dict(\n            remap_original_state_dict(state_dict), strict=strict\n        )\n\n    def forward(self, x_enc, x_mark_enc=None, x_dec=None, x_mark_dec=None, mask=None):\n        # x_dec and x_mark_dec are accepted for source-compatible signatures\n        # but are deliberately not consumed, matching the original model.\n        if self.task_name == 'classification':\n            normalized, means, stdev = self.preprocessing(x_enc, mask)\n            tokens = self.embedding_tokenization(normalized, None)\n        elif self.task_name == 'imputation':\n            normalized, means, stdev = self.preprocessing(x_enc, mask)\n            tokens = self.embedding_tokenization(normalized, x_mark_enc)\n        else:\n            normalized, means, stdev = self.preprocessing(x_enc, mask)\n            tokens = self.embedding_tokenization(normalized, x_mark_enc)\n\n        encoded = self.encoder(tokens)\n        encoded = self.decoder(encoded)\n        return self.postprocessing(\n            encoded, means=means, stdev=stdev, x_mark_enc=x_mark_enc\n        )\n"
+    }
+  ],
+  "components": [
+    {
+      "name": "preprocessing",
+      "class_name": "Preprocessing",
+      "dimension": "按 batch 和变量沿时间维归一化",
+      "files": [
+        "preprocessing.py"
+      ],
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection()",
+      "input_spec": "预测、短预测和异常检测：x_enc [B,L,N]；插补：x_enc [B,L,N]、mask [B,L,N]；分类：x_enc [B,L,N]。mask 仅插补分支必需。",
+      "output_spec": "三元组 (normalized_x, means, stdev)。normalized_x 为 [B,L,N]；means 和 stdev 为 [B,1,N]。分类分支透传 x_enc，并返回 None 统计量。",
+      "weight_mapping": {
+        "preprocessing": "无；该组件只有 detach 的样本级统计量，不含可学习参数。"
+      },
+      "adapter_notes": [
+        "预测、短预测和异常检测按每个样本、每个变量的时间维均值与总体标准差归一化。",
+        "插补均值严格保留源码语义：均值由全部 x_enc 求和后除以有效位置数计算，而方差使用清零后的 mask 序列。",
+        "分类分支绕过归一化，统计量为 None。"
+      ],
+      "rationale": "承载各任务的数据尺度处理，并保留可由 postprocessing 消费的均值和标准差。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "class_name": "EmbeddingTokenization",
+      "dimension": "变量观测映射到 d_model，并融合位置和时间信息；预测分支把时间长度从 seq_len 扩展为 seq_len+pred_len",
+      "files": [
+        "embedding_tokenization.py"
+      ],
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection(), Model.classification(); Embed.py: DataEmbedding, TokenEmbedding, PositionalEmbedding, TemporalEmbedding, TimeFeatureEmbedding",
+      "input_spec": "x [B,L,N]；可选 x_mark [B,L,M]。预测分支要求 L=seq_len。x_mark=None 时只使用值嵌入和位置嵌入。",
+      "output_spec": "[B,L,d_model]；预测或短预测分支输出 [B,seq_len+pred_len,d_model]。",
+      "weight_mapping": {
+        "enc_embedding.value_embedding.tokenConv.weight": "embedding_tokenization.data_embedding.value_embedding.token_conv.weight",
+        "enc_embedding.position_embedding.pe": "embedding_tokenization.data_embedding.position_embedding.pe；非参数固定缓冲区",
+        "enc_embedding.temporal_embedding.*": "embedding_tokenization.data_embedding.temporal_embedding.*；FixedEmbedding 的 emb.weight 为冻结参数，timeF 的 embed.weight 为可学习参数",
+        "predict_linear.weight": "embedding_tokenization.predict_linear.weight",
+        "predict_linear.bias": "embedding_tokenization.predict_linear.bias"
+      },
+      "adapter_notes": [
+        "预测分支先完成 [B,L,d_model] 嵌入，再转置为 [B,d_model,L] 施加 predict_linear，最后转回 [B,seq_len+pred_len,d_model]。",
+        "分类分支沿用原源码，将 x_mark_enc 作为 None 传给 DataEmbedding；x_mark_enc 仅在分类后处理中用于清零 padding。",
+        "TokenEmbedding 使用 circular padding 的 Conv1d。"
+      ],
+      "rationale": "将原始观测转换为 token，并聚合值、正弦位置和任务可用时的时间特征；预测扩展仍属于 tokenization 槽位。"
+    },
+    {
+      "name": "encoder",
+      "class_name": "Encoder",
+      "dimension": "时间维展开为周期网格维，并在 d_model、d_ff、d_model 之间变换",
+      "files": [
+        "encoder.py"
+      ],
+      "source_location": "TimesNet.py: TimesBlock, FFT_for_Period; Conv_Blocks.py: Inception_Block_V1",
+      "input_spec": "tokens [B,T,d_model]；预测分支 T=seq_len+pred_len，其他分支通常 T=L。",
+      "output_spec": "encoded [B,T,d_model]，时间长度保持不变。",
+      "weight_mapping": {
+        "model.<i>.conv.0.kernels.<j>.weight": "encoder.blocks.<i>.conv.0.kernels.<j>.weight",
+        "model.<i>.conv.0.kernels.<j>.bias": "encoder.blocks.<i>.conv.0.kernels.<j>.bias",
+        "model.<i>.conv.2.kernels.<j>.weight": "encoder.blocks.<i>.conv.2.kernels.<j>.weight",
+        "model.<i>.conv.2.kernels.<j>.bias": "encoder.blocks.<i>.conv.2.kernels.<j>.bias",
+        "layer_norm.weight": "encoder.layer_norm.weight",
+        "layer_norm.bias": "encoder.layer_norm.bias"
+      },
+      "adapter_notes": [
+        "每个 TimesBlock 对 FFT 幅度选择 top_k 周期，每个周期分支独立补零并重排为 [B,N,T/p,p]。",
+        "InceptionBlockV1 的多个 Conv2d 分支并联输出后沿分支维取均值。",
+        "各周期分支结果按 [B,k] 频谱权重 softmax 后聚合，随后与块输入残差相加。",
+        "主编码器在每个 TimesBlock 输出后执行 LayerNorm。",
+        "为避免选中零频率时除零，周期最小限制为 1；正常非零频率下与源码相同。"
+      ],
+      "rationale": "唯一主编码器完整保留 FFT 周期发现、二维周期网格化、多尺度卷积、周期聚合和残差接线。"
+    },
+    {
+      "name": "decoder",
+      "class_name": "Decoder",
+      "dimension": "N/A",
+      "files": [
+        "decoder.py"
+      ],
+      "source_location": "TimesNet.py: Model.forward() 附近；源码不存在 decoder",
+      "input_spec": "encoded [B,T,d_model]",
+      "output_spec": "与输入同形状、同设备、同 dtype 的 encoded [B,T,d_model]。",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "这是真实恒等实现，不包含参数。",
+        "x_dec 和 x_mark_dec 在装配模型中为了接口兼容而接收，但不进入任何槽位。"
+      ],
+      "rationale": "TIMEsNet 没有自回归解码器或独立 decoder；显式 no_op 可准确表达编码结果直接进入输出头。"
+    },
+    {
+      "name": "postprocessing",
+      "class_name": "Postprocessing",
+      "dimension": "d_model 投影至 c_out；分类分支将 L*d_model 展平后映射至 num_class",
+      "files": [
+        "postprocessing.py"
+      ],
+      "source_location": "TimesNet.py: Model.forecast(), Model.imputation(), Model.anomaly_detection(), Model.classification(), Model.forward()",
+      "input_spec": "encoded [B,T,d_model]；预测、插补和异常检测还需要 means [B,1,N] 与 stdev [B,1,N]；分类还需要 x_mark_enc [B,L,1] 且 L=seq_len。",
+      "output_spec": "预测或短预测：[B,pred_len,c_out]；插补：[B,L,c_out]；异常检测：[B,L,c_out]；分类：[B,num_class]。",
+      "weight_mapping": {
+        "projection.weight": "postprocessing.projection.weight；数值任务的形状为 [c_out,d_model]，分类为 [num_class,d_model*seq_len]",
+        "projection.bias": "postprocessing.projection.bias"
+      },
+      "adapter_notes": [
+        "预测、插补和异常检测先执行 Linear，再按统计量反归一化；预测最后裁剪末尾 pred_len 步。",
+        "源码以 repeat(1,seq_len+pred_len,1) 构造反归一化张量。实现按实际输出长度 repeat；在源码的正常 L=seq_len+pred_len 配置下完全一致，同时避免其他配置产生形状异常。",
+        "反归一化要求 c_out 与统计量的变量通道数 N 相同；不满足时显式报错，而不是进行错误的隐式广播。",
+        "分类执行 GELU、dropout、padding 清零、展平和分类 Linear。x_mark_enc 必须是 [B,L,1] 或可广播到该形状。"
+      ],
+      "rationale": "统一承载任务特定输出投影、反归一化、分类后处理和预测区间裁剪。"
+    }
+  ],
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "预测：x_enc [B,seq_len,N]、x_mark_enc 可选。",
+      "output": "normalized_x [B,seq_len,N]、means [B,1,N]、stdev [B,1,N]。",
+      "adapter_note": "按变量沿时间维计算均值和总体标准差。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "normalized_x [B,seq_len,N]、x_mark_enc [B,seq_len,M]。",
+      "output": "expanded_tokens [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "先做值、位置和时间嵌入相加，再沿时间维应用 predict_linear。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "expanded_tokens [B,seq_len+pred_len,d_model]。",
+      "output": "encoded [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "串联 e_layers 个 TimesBlock；周期分支并联聚合后进行块内残差相加，每层输出再接 LayerNorm。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded [B,seq_len+pred_len,d_model]。",
+      "output": "encoded [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "真实恒等 no_op；x_dec 和 x_mark_dec 不被消费。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded、means、stdev。",
+      "output": "[B,pred_len,c_out]。",
+      "adapter_note": "Linear 投影、反归一化，然后裁剪最后 pred_len 个时间步。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "短预测：x_enc [B,seq_len,N]、x_mark_enc 可选。",
+      "output": "normalized_x [B,seq_len,N]、means [B,1,N]、stdev [B,1,N]。",
+      "adapter_note": "与长期预测相同。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "normalized_x [B,seq_len,N]、x_mark_enc [B,seq_len,M]。",
+      "output": "expanded_tokens [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "预测长度扩展。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "expanded_tokens。",
+      "output": "encoded [B,seq_len+pred_len,d_model]。",
+      "adapter_note": "FFT 周期分支、Inception 并联分支、周期聚合和残差。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded。",
+      "output": "encoded。",
+      "adapter_note": "恒等 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded、means、stdev。",
+      "output": "[B,pred_len,c_out]。",
+      "adapter_note": "投影、反归一化和末端预测裁剪。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "插补：x_enc [B,L,N]、mask [B,L,N]。",
+      "output": "normalized_x [B,L,N]、means [B,1,N]、stdev [B,1,N]。",
+      "adapter_note": "均值和方差由 mask 有效位置数参与计算；无效位置随后清零。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "normalized_x [B,L,N]、x_mark_enc [B,L,M]。",
+      "output": "tokens [B,L,d_model]。",
+      "adapter_note": "不执行预测长度扩展。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "tokens [B,L,d_model]。",
+      "output": "encoded [B,L,d_model]。",
+      "adapter_note": "TimesBlock 的固定目标长度为 seq_len+pred_len；正常插补配置应满足 L=seq_len+pred_len。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded。",
+      "output": "encoded。",
+      "adapter_note": "恒等 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded、means、stdev。",
+      "output": "[B,L,c_out]。",
+      "adapter_note": "Linear 投影后反归一化；统计量按实际 L 重复。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "异常检测：x_enc [B,L,N]。",
+      "output": "normalized_x [B,L,N]、means [B,1,N]、stdev [B,1,N]。",
+      "adapter_note": "按变量沿时间维归一化。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "normalized_x [B,L,N]、x_mark_enc=None。",
+      "output": "tokens [B,L,d_model]。",
+      "adapter_note": "异常检测不消费时间标记。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "tokens [B,L,d_model]。",
+      "output": "encoded [B,L,d_model]。",
+      "adapter_note": "TimesBlock 的固定目标长度为 seq_len+pred_len；正常异常检测配置应满足 L=seq_len+pred_len。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded。",
+      "output": "encoded。",
+      "adapter_note": "恒等 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded、means、stdev。",
+      "output": "[B,L,c_out]。",
+      "adapter_note": "Linear 投影后反归一化；统计量按实际 L 重复。"
+    },
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "分类：x_enc [B,seq_len,N]。",
+      "output": "原始 x_enc、means=None、stdev=None。",
+      "adapter_note": "分类分支显式绕过归一化。"
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "原始 x_enc [B,seq_len,N]、x_mark=None。",
+      "output": "tokens [B,seq_len,d_model]。",
+      "adapter_note": "按原源码，分类 DataEmbedding 不使用 x_mark_enc；标记留到 postprocessing 清零 padding embedding。"
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "tokens [B,seq_len,d_model]。",
+      "output": "encoded [B,seq_len,d_model]。",
+      "adapter_note": "TimesBlock 的固定目标长度为 seq_len+pred_len；正常分类配置应满足 seq_len=seq_len+pred_len，即 pred_len=0，或由调用配置保持该源码约束。"
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoded。",
+      "output": "encoded。",
+      "adapter_note": "恒等 no_op。"
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "encoded [B,seq_len,d_model]、x_mark_enc [B,seq_len,1]。",
+      "output": "[B,num_class]。",
+      "adapter_note": "GELU、dropout、padding 清零、展平后执行分类 Linear。"
+    }
+  ],
+  "notes": "实现保留 TIMESNET 的五个固定槽位，不将 FFT、Inception 分支、投影头等继续拆成额外槽位。原模型不支持自回归解码，因此 decoder 为真实恒等 no_op。timesnet_assembled.py 提供 remap_original_state_dict 和 load_original_state_dict，用于从原始 Model.state_dict 恢复到新槽位路径。需要注意：源码的 TimesBlock 始终按 seq_len+pred_len 作为卷积目标长度，因此插补、异常检测和分类的输入长度需要遵循原配置约束；否则应在调用前调整任务配置，而不能仅靠槽位内部重排改变其语义。分类 embedding 明确忽略 x_mark_enc，与原源码一致。数值任务的反归一化要求 c_out=N；源码通常如此配置。所有槽位均覆盖长期预测、短预测、插补、异常检测和分类的实际 forward 分支。"
+}

@@ -1,0 +1,169 @@
+{
+  "files": [
+    {
+      "path": "patchtst_slots.py",
+      "content": "\"\"\"Fixed-slot PatchTST components.\n\nThe implementation preserves the supplied PatchTSTBackbone semantics:\n- external input is projected from d_model to enc_in;\n- RevIN statistics are captured during preprocessing and reused during postprocessing;\n- patch tokens are processed channel-independently;\n- the decoder slot is a true parameter-free passthrough;\n- the prediction head directly emits the complete prediction window.\n\"\"\"\n\nfrom dataclasses import dataclass\nfrom typing import Optional, Tuple\n\nimport torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\n\n@dataclass\nclass RevINState:\n    mean: Optional[torch.Tensor] = None\n    std: Optional[torch.Tensor] = None\n    last: Optional[torch.Tensor] = None\n    affine_weight: Optional[torch.Tensor] = None\n    affine_bias: Optional[torch.Tensor] = None\n\n\n@dataclass\nclass SlotEnvelope:\n    \"\"\"Tensor payload plus normalization state carried between fixed slots.\"\"\"\n\n    value: torch.Tensor\n    state: RevINState\n\n\nclass PreprocessingSlot(nn.Module):\n    \"\"\"Input projection and forward RevIN normalization.\"\"\"\n\n    def __init__(\n        self,\n        d_model: int,\n        enc_in: int,\n        revin: bool = True,\n        subtract_last: bool = False,\n        eps: float = 1e-5,\n    ) -> None:\n        super().__init__()\n        self.d_model = d_model\n        self.enc_in = enc_in\n        self.revin = revin\n        self.subtract_last = subtract_last\n        self.eps = eps\n\n        self.input_proj = nn.Linear(d_model, enc_in)\n        self.revin_layer = nn.Identity()\n        if revin:\n            self.revin_layer = RevINAffine(enc_in, eps=eps)\n\n    def forward(self, x: torch.Tensor) -> SlotEnvelope:\n        if x.ndim != 3:\n            raise ValueError(f\"Expected x with shape (B, L, d_model), got {tuple(x.shape)}\")\n        if x.shape[-1] != self.d_model:\n            raise ValueError(\n                f\"Expected final input dimension {self.d_model}, got {x.shape[-1]}\"\n            )\n\n        projected = self.input_proj(x)\n        state = RevINState()\n\n        if not self.revin:\n            return SlotEnvelope(projected, state)\n\n        if self.subtract_last:\n            state.last = projected[:, -1, :].unsqueeze(1)\n            centered = projected - state.last\n        else:\n            state.mean = torch.mean(projected, dim=1, keepdim=True).detach()\n            centered = projected - state.mean\n\n        state.std = torch.sqrt(\n            torch.var(projected, dim=1, keepdim=True, unbiased=False) + self.eps\n        ).detach()\n        normalized = centered / state.std\n\n        if self.revin_layer.affine:\n            normalized = (\n                normalized * self.revin_layer.affine_weight\n                + self.revin_layer.affine_bias\n            )\n            state.affine_weight = self.revin_layer.affine_weight\n            state.affine_bias = self.revin_layer.affine_bias\n\n        return SlotEnvelope(normalized, state)\n\n\nclass RevINAffine(nn.Module):\n    \"\"\"Owns the affine parameters used by forward and inverse RevIN.\"\"\"\n\n    def __init__(self, num_features: int, eps: float = 1e-5) -> None:\n        super().__init__()\n        self.num_features = num_features\n        self.eps = eps\n        self.affine = True\n        self.affine_weight = nn.Parameter(torch.ones(num_features))\n        self.affine_bias = nn.Parameter(torch.zeros(num_features))\n\n\nclass EmbeddingTokenizationSlot(nn.Module):\n    \"\"\"Patch embedding followed by learnable positional encoding.\"\"\"\n\n    def __init__(\n        self,\n        patch_len: int,\n        stride: int,\n        d_model: int,\n        seq_len: int,\n        padding: bool = True,\n    ) -> None:\n        super().__init__()\n        self.patch_len = patch_len\n        self.stride = stride\n        self.d_model = d_model\n        self.padding_patch = padding\n\n        self.patch_embedding = PatchEmbedding(\n            patch_len=patch_len,\n            stride=stride,\n            d_model=d_model,\n            padding=padding,\n        )\n        max_patch_num = seq_len // stride + 1\n        self.pos_encoding = PositionalEncoding(d_model, max_len=max_patch_num)\n\n    def forward(self, envelope: SlotEnvelope) -> SlotEnvelope:\n        x = envelope.value\n        if x.ndim != 3:\n            raise ValueError(\n                f\"Expected normalized input (B, L, enc_in), got {tuple(x.shape)}\"\n            )\n\n        # (B, L, enc_in) -> (B, enc_in, L)\n        x = x.permute(0, 2, 1)\n        x, patch_num = self.patch_embedding(x)\n\n        batch_size, n_vars, _, _ = x.shape\n        if patch_num > self.pos_encoding.pe.shape[1]:\n            raise ValueError(\n                f\"Runtime patch_num={patch_num} exceeds positional encoding capacity \"\n                f\"{self.pos_encoding.pe.shape[1]}\"\n            )\n\n        # Channel-independent batch folding: (B, enc_in, P, D) -> (B*enc_in, P, D)\n        x = x.reshape(batch_size * n_vars, patch_num, self.d_model)\n        x = self.pos_encoding(x)\n        return SlotEnvelope(x, envelope.state)\n\n\nclass PatchEmbedding(nn.Module):\n    def __init__(\n        self,\n        patch_len: int,\n        stride: int,\n        d_model: int,\n        padding: bool = True,\n    ) -> None:\n        super().__init__()\n        self.patch_len = patch_len\n        self.stride = stride\n        self.padding_patch = padding\n        self.value_embedding = nn.Linear(patch_len, d_model)\n\n    def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, int]:\n        if x.ndim != 3:\n            raise ValueError(f\"Expected (B, n_vars, seq_len), got {tuple(x.shape)}\")\n        if self.patch_len <= 0 or self.stride <= 0:\n            raise ValueError(\"patch_len and stride must be positive\")\n\n        if self.padding_patch:\n            pad_len = self.patch_len - self.stride\n            if pad_len > 0:\n                x = F.pad(x, (0, pad_len), mode=\"replicate\")\n\n        effective_length = x.shape[-1]\n        if effective_length < self.patch_len:\n            raise ValueError(\n                f\"Padded sequence length {effective_length} is shorter than \"\n                f\"patch_len {self.patch_len}\"\n            )\n\n        patch_num = (effective_length - self.patch_len) // self.stride + 1\n        x = x.unfold(\n            dimension=-1,\n            size=self.patch_len,\n            step=self.stride,\n        )\n        x = self.value_embedding(x)\n        return x, patch_num\n\n\nclass PositionalEncoding(nn.Module):\n    def __init__(self, d_model: int, max_len: int = 500) -> None:\n        super().__init__()\n        self.pe = nn.Parameter(torch.randn(1, max_len, d_model) * 0.02)\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        if x.shape[1] > self.pe.shape[1]:\n            raise ValueError(\n                f\"Token length {x.shape[1]} exceeds positional encoding capacity \"\n                f\"{self.pe.shape[1]}\"\n            )\n        return x + self.pe[:, : x.shape[1], :]\n\n\nclass EncoderSlot(nn.Module):\n    \"\"\"Channel-independent Transformer encoder.\"\"\"\n\n    def __init__(\n        self,\n        d_model: int,\n        n_heads: int,\n        d_ff: int,\n        e_layers: int,\n        dropout: float = 0.1,\n        activation: str = \"gelu\",\n    ) -> None:\n        super().__init__()\n        self.d_model = d_model\n        self.encoder_layers = nn.ModuleList(\n            [\n                EncoderLayer(\n                    d_model=d_model,\n                    n_heads=n_heads,\n                    d_ff=d_ff,\n                    dropout=dropout,\n                    activation=activation,\n                )\n                for _ in range(e_layers)\n            ]\n        )\n\n    def forward(\n        self,\n        envelope: SlotEnvelope,\n        attn_mask: Optional[torch.Tensor] = None,\n    ) -> SlotEnvelope:\n        x = envelope.value\n        if x.ndim != 3:\n            raise ValueError(f\"Expected tokens (N, P, D), got {tuple(x.shape)}\")\n\n        for layer in self.encoder_layers:\n            x = layer(x, attn_mask=attn_mask)\n        return SlotEnvelope(x, envelope.state)\n\n\nclass EncoderLayer(nn.Module):\n    def __init__(\n        self,\n        d_model: int,\n        n_heads: int,\n        d_ff: int,\n        dropout: float = 0.1,\n        activation: str = \"gelu\",\n    ) -> None:\n        super().__init__()\n        self.self_attn = nn.MultiheadAttention(\n            d_model,\n            n_heads,\n            dropout=dropout,\n            batch_first=True,\n        )\n        self.norm1 = nn.LayerNorm(d_model)\n        self.norm2 = nn.LayerNorm(d_model)\n        self.dropout = nn.Dropout(dropout)\n\n        if activation not in {\"gelu\", \"relu\"}:\n            raise ValueError(\"activation must be 'gelu' or 'relu'\")\n        activation_layer = nn.GELU() if activation == \"gelu\" else nn.ReLU()\n        self.ff = nn.Sequential(\n            nn.Linear(d_model, d_ff),\n            activation_layer,\n            nn.Dropout(dropout),\n            nn.Linear(d_ff, d_model),\n            nn.Dropout(dropout),\n        )\n\n    def forward(\n        self,\n        x: torch.Tensor,\n        attn_mask: Optional[torch.Tensor] = None,\n    ) -> torch.Tensor:\n        attended, _ = self.self_attn(\n            x,\n            x,\n            x,\n            attn_mask=attn_mask,\n        )\n        x = self.norm1(x + self.dropout(attended))\n        x = self.norm2(x + self.ff(x))\n        return x\n\n\nclass DecoderSlot(nn.Module):\n    \"\"\"Parameter-free identity slot.\n\n    PatchTST has no decoder, autoregressive loop, or decoding state. Returning the\n    exact input envelope preserves both the tensor and the RevIN state without\n    introducing synthetic network parameters.\n    \"\"\"\n\n    def forward(self, envelope: SlotEnvelope) -> SlotEnvelope:\n        return envelope\n\n\nclass PostprocessingSlot(nn.Module):\n    \"\"\"Direct multi-step prediction, output reordering, and inverse RevIN.\"\"\"\n\n    def __init__(\n        self,\n        d_model: int,\n        patch_len: int,\n        stride: int,\n        pred_len: int,\n        n_vars: int,\n        dropout: float = 0.0,\n        individual: bool = False,\n    ) -> None:\n        super().__init__()\n        self.d_model = d_model\n        self.patch_len = patch_len\n        self.stride = stride\n        self.pred_len = pred_len\n        self.n_vars = n_vars\n        self.dropout_rate = dropout\n        self.individual = individual\n        self.head: Optional[nn.Module] = None\n        self._head_patch_num: Optional[int] = None\n\n    def _build_head(self, patch_num: int, device: torch.device) -> None:\n        self.head = FlattenHead(\n            d_model=self.d_model,\n            patch_num=patch_num,\n            pred_len=self.pred_len,\n            n_vars=self.n_vars,\n            head_dropout=self.dropout_rate,\n            individual=self.individual,\n        ).to(device)\n        self._head_patch_num = patch_num\n\n    def forward(self, envelope: SlotEnvelope) -> torch.Tensor:\n        x = envelope.value\n        if x.ndim != 3:\n            raise ValueError(f\"Expected encoded tokens (N, P, D), got {tuple(x.shape)}\")\n\n        batch_size_times_vars, patch_num, d_model = x.shape\n        if d_model != self.d_model:\n            raise ValueError(\n                f\"Expected token dimension {self.d_model}, got {d_model}\"\n            )\n        if batch_size_times_vars % self.n_vars != 0:\n            raise ValueError(\n                f\"Leading dimension {batch_size_times_vars} is not divisible by \"\n                f\"n_vars={self.n_vars}\"\n            )\n        batch_size = batch_size_times_vars // self.n_vars\n\n        if self.head is None or self._head_patch_num != patch_num:\n            self._build_head(patch_num=patch_num, device=x.device)\n\n        # (B*enc_in, P, D) -> (B, enc_in, P, D)\n        x = x.reshape(batch_size, self.n_vars, patch_num, self.d_model)\n        x = self.head(x)\n\n        # (B, enc_in, pred_len) -> (B, pred_len, enc_in)\n        x = x.permute(0, 2, 1)\n\n        state = envelope.state\n        if state.std is not None:\n            if state.affine_weight is not None and state.affine_bias is not None:\n                x = (x - state.affine_bias) / state.affine_weight\n            x = x * state.std\n            if state.subtract_last is True:\n                x = x + state.last\n            else:\n                x = x + state.mean\n\n        return x\n\n\nclass FlattenHead(nn.Module):\n    def __init__(\n        self,\n        d_model: int,\n        patch_num: int,\n        pred_len: int,\n        n_vars: int,\n        head_dropout: float = 0.0,\n        individual: bool = False,\n    ) -> None:\n        super().__init__()\n        self.individual = individual\n        self.n_vars = n_vars\n\n        if individual:\n            self.linears = nn.ModuleList(\n                [\n                    nn.Linear(d_model * patch_num, pred_len)\n                    for _ in range(n_vars)\n                ]\n            )\n            self.dropouts = nn.ModuleList(\n                [nn.Dropout(head_dropout) for _ in range(n_vars)]\n            )\n        else:\n            self.linear = nn.Linear(d_model * patch_num, pred_len)\n            self.dropout = nn.Dropout(head_dropout)\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        batch_size = x.shape[0]\n        if self.individual:\n            outputs = []\n            for variable_index in range(self.n_vars):\n                flattened = x[:, variable_index, :, :].reshape(batch_size, -1)\n                output = self.linears[variable_index](flattened)\n                output = self.dropouts[variable_index](output)\n                outputs.append(output)\n            return torch.stack(outputs, dim=1)\n\n        flattened = x.reshape(batch_size, self.n_vars, -1)\n        output = self.linear(flattened)\n        return self.dropout(output)\n\n\nclass PatchTSTSlotAssembly(nn.Module):\n    \"\"\"Complete fixed-slot PatchTST assembly.\"\"\"\n\n    def __init__(\n        self,\n        seq_len: int,\n        pred_len: int,\n        d_model: int = 256,\n        enc_in: int = 1,\n        n_heads: int = 1,\n        d_ff: int = 1024,\n        e_layers: int = 1,\n        patch_len: int = 16,\n        stride: int = 8,\n        revin: bool = True,\n        subtract_last: bool = False,\n        individual: bool = False,\n        dropout: float = 0.1,\n        activation: str = \"gelu\",\n    ) -> None:\n        super().__init__()\n        self.preprocessing = PreprocessingSlot(\n            d_model=d_model,\n            enc_in=enc_in,\n            revin=revin,\n            subtract_last=subtract_last,\n        )\n        self.embedding_tokenization = EmbeddingTokenizationSlot(\n            patch_len=patch_len,\n            stride=stride,\n            d_model=d_model,\n            seq_len=seq_len,\n            padding=True,\n        )\n        self.encoder = EncoderSlot(\n            d_model=d_model,\n            n_heads=n_heads,\n            d_ff=d_ff,\n            e_layers=e_layers,\n            dropout=dropout,\n            activation=activation,\n        )\n        self.decoder = DecoderSlot()\n        self.postprocessing = PostprocessingSlot(\n            d_model=d_model,\n            patch_len=patch_len,\n            stride=stride,\n            pred_len=pred_len,\n            n_vars=enc_in,\n            dropout=dropout,\n            individual=individual,\n        )\n\n    def forward(\n        self,\n        x: torch.Tensor,\n        attn_mask: Optional[torch.Tensor] = None,\n        tau: Optional[torch.Tensor] = None,\n        delta: Optional[torch.Tensor] = None,\n    ) -> Tuple[torch.Tensor, None]:\n        # tau and delta are intentionally ignored, matching the source backbone.\n        preprocessed = self.preprocessing(x)\n        tokenized = self.embedding_tokenization(preprocessed)\n        encoded = self.encoder(tokenized, attn_mask=attn_mask)\n        decoded = self.decoder(encoded)\n        prediction = self.postprocessing(decoded)\n        return prediction, None\n\n\n__all__ = [\n    \"DecoderSlot\",\n    \"EmbeddingTokenizationSlot\",\n    \"EncoderSlot\",\n    \"FlattenHead\",\n    \"PatchTSTSlotAssembly\",\n    \"PostprocessingSlot\",\n    \"PreprocessingSlot\",\n    \"RevINState\",\n    \"SlotEnvelope\",\n]\n"
+    }
+  ],
+  "components": [
+    {
+      "name": "preprocessing",
+      "class_name": "PreprocessingSlot",
+      "dimension": "d_model -> enc_in; reversible channel-wise instance normalization",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "source_location": "PatchTSTBackbone.forward: input_proj and revin_layer(mode='norm'); RevIN._get_statistics and RevIN._normalize",
+      "input_spec": "External x: Tensor (B, L, d_model). The component first applies input_proj, producing projected: (B, L, enc_in).",
+      "output_spec": "SlotEnvelope(value=x_norm: Tensor (B, L, enc_in), state=RevINState). When revin=True, state contains detached mean (B, 1, enc_in), std (B, 1, enc_in), and references to the affine parameters. When subtract_last=True, last (B, 1, enc_in) is stored instead of mean.",
+      "weight_mapping": {
+        "input_proj.weight": "preprocessing.input_proj.weight",
+        "input_proj.bias": "preprocessing.input_proj.bias",
+        "revin_layer.affine_weight": "preprocessing.revin_layer.affine_weight",
+        "revin_layer.affine_bias": "preprocessing.revin_layer.affine_bias"
+      },
+      "adapter_notes": [
+        "No external adapter is required: input_proj performs the required d_model-to-enc_in dimension adaptation.",
+        "RevINState is carried in SlotEnvelope so inverse RevIN can reuse exactly the statistics and affine parameters produced by this slot.",
+        "With revin=False, the output value is only input_proj(x), and RevINState is empty.",
+        "With subtract_last=True, normalization is performed relative to the last input position and the stored last value is restored during postprocessing."
+      ],
+      "rationale": "输入通道投影与正向 RevIN 都发生在分块编码之前，并共同形成稳定的逐样本、逐通道时间序列输入，因此合并为一个固定的 preprocessing 槽位。"
+    },
+    {
+      "name": "embedding_tokenization",
+      "class_name": "EmbeddingTokenizationSlot",
+      "dimension": "patch_len -> d_model tokens with learnable d_model positional encoding",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "source_location": "PatchEmbedding.forward; PositionalEncoding.forward; PatchTSTBackbone.forward: permute, patch_embedding, reshape, and pos_encoding",
+      "input_spec": "SlotEnvelope(value: Tensor (B, L, enc_in), state: RevINState).",
+      "output_spec": "SlotEnvelope(value=tokens: Tensor (B*enc_in, patch_num, d_model), state: unchanged RevINState). patch_num is computed after optional replicate padding.",
+      "weight_mapping": {
+        "patch_embedding.value_embedding.weight": "embedding_tokenization.patch_embedding.value_embedding.weight",
+        "patch_embedding.value_embedding.bias": "embedding_tokenization.patch_embedding.value_embedding.bias",
+        "pos_encoding.pe": "embedding_tokenization.pos_encoding.pe"
+      },
+      "adapter_notes": [
+        "The slot performs the required transpose from (B, L, enc_in) to (B, enc_in, L) internally.",
+        "The batch and variable axes are folded together after patch projection, giving channel-independent token batches.",
+        "The same RevINState is carried through unchanged; no adapter tensor is inserted or discarded."
+      ],
+      "rationale": "Patch 线性投影、重叠分块和可学习位置编码共同完成从时间序列到 Transformer token 的转换，保持为一个粗粒度 tokenization 槽位。"
+    },
+    {
+      "name": "encoder",
+      "class_name": "EncoderSlot",
+      "dimension": "d_model -> d_model",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "source_location": "EncoderLayer; PatchTSTBackbone.forward: encoder_layers loop",
+      "input_spec": "SlotEnvelope(value=tokens: Tensor (B*enc_in, patch_num, d_model), state: RevINState), plus optional attn_mask.",
+      "output_spec": "SlotEnvelope(value=encoded_tokens: Tensor (B*enc_in, patch_num, d_model), state: unchanged RevINState).",
+      "weight_mapping": {
+        "encoder_layers.{i}.self_attn.in_proj_weight": "encoder.encoder_layers.{i}.self_attn.in_proj_weight",
+        "encoder_layers.{i}.self_attn.in_proj_bias": "encoder.encoder_layers.{i}.self_attn.in_proj_bias",
+        "encoder_layers.{i}.self_attn.out_proj.weight": "encoder.encoder_layers.{i}.self_attn.out_proj.weight",
+        "encoder_layers.{i}.self_attn.out_proj.bias": "encoder.encoder_layers.{i}.self_attn.out_proj.bias",
+        "encoder_layers.{i}.norm1.weight": "encoder.encoder_layers.{i}.norm1.weight",
+        "encoder_layers.{i}.norm1.bias": "encoder.encoder_layers.{i}.norm1.bias",
+        "encoder_layers.{i}.norm2.weight": "encoder.encoder_layers.{i}.norm2.weight",
+        "encoder_layers.{i}.norm2.bias": "encoder.encoder_layers.{i}.norm2.bias",
+        "encoder_layers.{i}.ff.0.weight": "encoder.encoder_layers.{i}.ff.0.weight",
+        "encoder_layers.{i}.ff.0.bias": "encoder.encoder_layers.{i}.ff.0.bias",
+        "encoder_layers.{i}.ff.3.weight": "encoder.encoder_layers.{i}.ff.3.weight",
+        "encoder_layers.{i}.ff.3.bias": "encoder.encoder_layers.{i}.ff.3.bias"
+      },
+      "adapter_notes": [
+        "No adapter is needed because the channel-folded token layout is already the encoder input layout.",
+        "Each encoder layer has two residual paths: x + dropout(MHA(x)), followed by LayerNorm; then x + FFN(x), followed by LayerNorm.",
+        "The optional attn_mask is forwarded unchanged to every MultiheadAttention layer. tau and delta do not enter this component.",
+        "Dropout behavior matches the source, including both MultiheadAttention's internal output dropout and the additional dropout applied to the returned attention output."
+      ],
+      "rationale": "该槽位完整保留通道独立 Transformer encoder，包括自注意力残差分支和前馈网络残差分支；不继续拆分为注意力、FFN 等叶子组件。"
+    },
+    {
+      "name": "decoder",
+      "class_name": "DecoderSlot",
+      "dimension": "none",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "source_location": "No decoder exists in the supplied PatchTSTBackbone source.",
+      "input_spec": "SlotEnvelope(value=encoded_tokens: Tensor (B*enc_in, patch_num, d_model), state: RevINState).",
+      "output_spec": "The exact input SlotEnvelope is returned unchanged: value remains (B*enc_in, patch_num, d_model), and state is preserved by identity.",
+      "weight_mapping": {},
+      "adapter_notes": [
+        "This is a real parameter-free passthrough: decoder.forward returns the input envelope itself.",
+        "No synthetic decoder parameters, autoregressive state, or additional computation are introduced.",
+        "The prediction head is not assigned to this slot because it directly predicts the entire future window and therefore belongs to postprocessing."
+      ],
+      "rationale": "源码不存在显式 decoder、自回归生成循环或中间解码状态，因此 decoder 固定槽位采用真实恒等透传。"
+    },
+    {
+      "name": "postprocessing",
+      "class_name": "PostprocessingSlot",
+      "dimension": "d_model * patch_num -> pred_len; output (B, pred_len, enc_in)",
+      "files": [
+        "patchtst_slots.py"
+      ],
+      "source_location": "FlattenHead; PatchTSTBackbone.forward: dynamic head creation, head invocation, output permute, and revin_layer(mode='denorm')",
+      "input_spec": "SlotEnvelope(value=encoded_tokens: Tensor (B*enc_in, patch_num, d_model), state: RevINState).",
+      "output_spec": "prediction: Tensor (B, pred_len, enc_in), restored to the original time-series scale when revin=True.",
+      "weight_mapping": {
+        "head.linear.weight": "postprocessing.head.linear.weight",
+        "head.linear.bias": "postprocessing.head.linear.bias",
+        "head.linears.{i}.weight": "postprocessing.head.linears.{i}.weight",
+        "head.linears.{i}.bias": "postprocessing.head.linears.{i}.bias"
+      },
+      "adapter_notes": [
+        "Encoded tokens are reshaped from (B*enc_in, patch_num, d_model) to (B, enc_in, patch_num, d_model), flattened over patch_num and d_model, and mapped directly to pred_len.",
+        "With individual=False, one shared head.linear is used for all variables. With individual=True, head.linears[i] is selected per variable.",
+        "The output is permuted from (B, enc_in, pred_len) to (B, pred_len, enc_in).",
+        "Inverse RevIN consumes the exact RevINState carried from preprocessing; it does not own duplicate affine parameters.",
+        "The head is rebuilt if the runtime patch_num differs from the active head's patch_num. The supplied source's head-check expression references head.linear even when individual=True; the component implements the intended branch-safe equivalent without changing the prediction semantics."
+      ],
+      "rationale": "直接多步预测头、预测轴重排和逆向 RevIN 都是编码后的输出映射，统一归入 postprocessing，避免将预测头错误解释为 decoder。"
+    }
+  ],
+  "forward_mappings": [
+    {
+      "order": 1,
+      "component": "preprocessing",
+      "input": "external x: Tensor (B, L, d_model); optional tau/delta are not part of preprocessing.",
+      "output": "SlotEnvelope(value=x_norm: Tensor (B, L, enc_in), state=RevINState)",
+      "adapter_note": "Apply preprocessing.input_proj to convert d_model to enc_in. If revin=True, compute detached per-sample/per-channel mean and std over time, normalize, apply learned affine parameters, and retain the statistics and parameter references in RevINState. If revin=False, only input_proj is applied."
+    },
+    {
+      "order": 2,
+      "component": "embedding_tokenization",
+      "input": "preprocessing SlotEnvelope(value: (B, L, enc_in), state).",
+      "output": "embedding_tokenization SlotEnvelope(value=tokens: (B*enc_in, patch_num, d_model), state).",
+      "adapter_note": "Transpose to (B, enc_in, L), apply replicate padding of patch_len-stride when positive, unfold into overlapping patches, linearly project each patch to d_model, fold batch and channel axes, and add the learnable positional encoding."
+    },
+    {
+      "order": 3,
+      "component": "encoder",
+      "input": "embedding_tokenization SlotEnvelope(value: (B*enc_in, patch_num, d_model), state), plus optional attn_mask.",
+      "output": "encoder SlotEnvelope(value=encoded_tokens: (B*enc_in, patch_num, d_model), state).",
+      "adapter_note": "No dimensional adapter is required. Pass attn_mask unchanged into every encoder layer. Each layer applies MHA and dropout on the first residual branch, LayerNorm, then FFN and a second residual branch followed by LayerNorm."
+    },
+    {
+      "order": 4,
+      "component": "decoder",
+      "input": "encoder SlotEnvelope(value: (B*enc_in, patch_num, d_model), state).",
+      "output": "The identical encoder SlotEnvelope.",
+      "adapter_note": "True identity passthrough with no parameters and no state mutation. This explicitly covers the absence of an explicit decoder in the source."
+    },
+    {
+      "order": 5,
+      "component": "postprocessing",
+      "input": "decoder SlotEnvelope(value: (B*enc_in, patch_num, d_model), state).",
+      "output": "prediction: Tensor (B, pred_len, enc_in)",
+      "adapter_note": "Restore the channel axis to obtain (B, enc_in, patch_num, d_model), select the shared or individual FlattenHead, flatten patch and model dimensions, predict pred_len values directly, permute to (B, pred_len, enc_in), and finally apply inverse RevIN when the carried state contains normalization statistics."
+    }
+  ],
+  "notes": "实现严格保留源码的外部输入约定：模型输入是 (B, L, d_model)，随后由 preprocessing.input_proj 投影为实际时间序列通道 enc_in；这不同于直接接收原始 (B, L, enc_in) 的常见 PatchTST 实现。tau 和 delta 在原模型中未使用，固定装配中也明确忽略。attn_mask 原样传递给所有 MultiheadAttention 层。RevINState 是组件间的显式辅助上下文，用于避免在 preprocessing 和 postprocessing 之间建立隐藏的全局状态依赖。decoder 槽位无参数并返回完全相同的输入对象。postprocessing 的动态预测头覆盖 shared individual=False 和 per-variable individual=True 两条分支，并修正了原源码在 individual=True 时仍访问 self.head.linear 所产生的条件检查错误；该修正只影响头的重建判定，不改变有效模型的计算语义。若运行时 patch_num 超出按 seq_len 构造的位置编码容量，组件会显式报错，避免发生不明确的广播错误。装配后 state_dict 使用槽位前缀，例如 preprocessing.input_proj.weight、encoder.encoder_layers.0.self_attn.in_proj_weight 和 postprocessing.head.linear.weight；components.weight_mapping 给出了它们与原 PatchTSTBackbone state_dict key 的对应关系。"
+}

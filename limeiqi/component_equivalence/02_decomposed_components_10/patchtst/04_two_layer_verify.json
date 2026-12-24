@@ -1,0 +1,156 @@
+{
+  "layer1_slots": {
+    "preprocessing": {
+      "slot": "preprocessing",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "revin_norm",
+          "expected_shape": [
+            2,
+            96,
+            7
+          ],
+          "got_shape": [
+            2,
+            96,
+            7
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 4,
+        "mapped": 4,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "embedding_tokenization": {
+      "slot": "embedding_tokenization",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "patch+pos",
+          "expected_shape": [
+            14,
+            12,
+            64
+          ],
+          "got_shape": [
+            14,
+            12,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 3,
+        "mapped": 3,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "encoder": {
+      "slot": "encoder",
+      "is_noop": false,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "encoder_out",
+          "expected_shape": [
+            14,
+            12,
+            64
+          ],
+          "got_shape": [
+            14,
+            12,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": {
+        "total": 24,
+        "mapped": 24,
+        "unmapped": []
+      },
+      "note": ""
+    },
+    "decoder": {
+      "slot": "decoder",
+      "is_noop": true,
+      "shape_ok": true,
+      "max_abs": 0.0,
+      "allclose": true,
+      "verdict": "PASS",
+      "checks": [
+        {
+          "checkpoint": "noop",
+          "expected_shape": [
+            14,
+            12,
+            64
+          ],
+          "got_shape": [
+            14,
+            12,
+            64
+          ],
+          "shape_ok": true,
+          "max_abs": 0.0,
+          "allclose": true
+        }
+      ],
+      "weight_transfer": null,
+      "note": ""
+    },
+    "postprocessing": {
+      "slot": "postprocessing",
+      "is_noop": false,
+      "shape_ok": false,
+      "max_abs": null,
+      "allclose": false,
+      "verdict": "FAIL",
+      "error": "AttributeError: 'RevINState' object has no attribute 'subtract_last'",
+      "failure_category": "逻辑实现偏差",
+      "note": "RevINState 漏定义 subtract_last 字段",
+      "checks": [],
+      "weight_transfer": {
+        "total": 0,
+        "mapped": 0,
+        "unmapped": []
+      }
+    }
+  },
+  "layer2_reassembly": {
+    "checkpoint": "end_to_end_reassembly",
+    "shape_ok": false,
+    "max_abs": null,
+    "allclose": false,
+    "error": "AttributeError: 'RevINState' object has no attribute 'subtract_last'",
+    "failure_category": "逻辑实现偏差"
+  },
+  "model_key": "patchtst",
+  "run_dir": "C:\\Users\\dell\\Desktop\\SUFE-AILAB\\TSFactory-search-agent\\component_equivalence_agy\\runs\\patchtst_20261218_172715",
+  "status": "OK"
+}
